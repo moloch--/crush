@@ -2112,6 +2112,10 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 			return fmt.Errorf("invalid JSON in config file %s", workspacePath)
 		}
 		wsData = migrateCatwalkV2File(workspacePath, wsData)
+		wsData, err = anchorEnvironmentPaths(wsData, filepath.Dir(workspacePath))
+		if err != nil {
+			return fmt.Errorf("invalid environments in config file %s: %w", workspacePath, err)
+		}
 		merged, mergeErr := loadFromBytes(append([][]byte{mustMarshalConfig(cfg)}, wsData))
 		if mergeErr == nil {
 			dataDir := cfg.Options.DataDirectory
@@ -2128,6 +2132,9 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	}
 	if err := cfg.ValidateCustomTools(); err != nil {
 		return fmt.Errorf("invalid tool configuration on reload: %w", err)
+	}
+	if err := cfg.ValidateEnvironments(); err != nil {
+		return fmt.Errorf("invalid environment configuration on reload: %w", err)
 	}
 
 	// Preserve runtime overrides

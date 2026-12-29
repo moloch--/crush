@@ -170,6 +170,7 @@ var safeFields = map[string]bool{
 	"config.CustomToolConfig.Source":              true,
 	"config.CustomToolConfig.Summary":             true,
 	"config.CustomToolConfig.Title":               true,
+	"config.EnvironmentProfile.WorkingDir":        true,
 	"config.LSPConfig.Command":                    true,
 	"config.MCPChannelReply.MessageParam":         true,
 	"config.MCPChannelReplyRoute.TargetMeta":      true,

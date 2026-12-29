@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
@@ -57,7 +58,7 @@ func newProgressReporter(ctx context.Context, pub pubsub.Publisher[ToolProgress]
 
 // report publishes the shell's current output if it changed since the last
 // event.
-func (r *progressReporter) report(bgShell *shell.BackgroundShell) {
+func (r *progressReporter) report(bgShell execution.Job) {
 	if r == nil || r.publish == nil || r.toolCallID == "" {
 		return
 	}
@@ -67,7 +68,7 @@ func (r *progressReporter) report(bgShell *shell.BackgroundShell) {
 	}
 	r.lastSeq = seq
 	stdout, stderr := bgShell.GetOutputTail(progressMaxBytes)
-	r.publishOutput(bgShell.ID, stdout, stderr)
+	r.publishOutput(bgShell.Info().ID, stdout, stderr)
 }
 
 func (r *progressReporter) publishOutput(shellID, stdout, stderr string) {

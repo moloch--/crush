@@ -8,7 +8,6 @@ import (
 	_ "embed"
 	"fmt"
 	"log/slog"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -16,6 +15,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -52,11 +52,21 @@ type GlobResponseMetadata struct {
 }
 
 func NewGlobTool(permissions permission.Service, workingDir string, cfg config.ToolGlob) fantasy.AgentTool {
-	root := fsext.NewRoot(workingDir)
+	return NewGlobToolWithEnvironment(execution.NewLocal(), permissions, workingDir, cfg)
+}
+
+// NewGlobToolWithEnvironment creates a glob tool rooted in environment.
+func NewGlobToolWithEnvironment(environment execution.Environment, permissions permission.Service, workingDir string, cfg config.ToolGlob) fantasy.AgentTool {
+	if environment == nil {
+		environment = execution.NewLocal()
+	}
+	root := environment.FS().NewRoot(context.Background(), workingDir)
 	return fantasy.NewAgentTool(
 		GlobToolName,
 		globDescription(),
 		func(ctx context.Context, params GlobParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+			ctx = execution.WithEnvironment(ctx, environment)
+			fs := execution.FromContext(ctx).FS()
 			if params.Pattern == "" {
 				return fantasy.NewTextErrorResponse("pattern is required"), nil
 			}
@@ -65,7 +75,7 @@ func NewGlobTool(permissions permission.Service, workingDir string, cfg config.T
 
 			// Check where the walk starts: a pattern like "../../etc/*" leaves searchPath.
 			walkRoot, walkPattern := globWalkRoot(params.Pattern, searchPath)
-			realRoot, inside := root.Resolve(walkRoot)
+			realRoot, inside := fs.Resolve(ctx, root, walkRoot)
 			if !inside {
 				granted, err := askOutside(ctx, permissions, permission.CreatePermissionRequest{
 					Path:        realRoot,
@@ -124,7 +134,7 @@ func NewGlobTool(permissions permission.Service, workingDir string, cfg config.T
 func globFiles(ctx context.Context, walkPattern, walkRoot string, limit int) ([]string, bool, error) {
 	cmdRg := getRgCmd(ctx, walkPattern)
 	if cmdRg != nil {
-		cmdRg.Dir = walkRoot
+		cmdRg.SetDir(walkRoot)
 		matches, err := runRipgrep(cmdRg, walkRoot, limit)
 		if err == nil {
 			return matches, len(matches) >= limit && limit > 0, nil
@@ -132,7 +142,7 @@ func globFiles(ctx context.Context, walkPattern, walkRoot string, limit int) ([]
 		slog.Warn("Ripgrep execution failed, falling back to doublestar", "error", err)
 	}
 
-	return fsext.GlobGitignoreAwareCtx(ctx, walkPattern, walkRoot, limit)
+	return execution.FromContext(ctx).FS().Glob(ctx, walkPattern, walkRoot, limit)
 }
 
 // globWalkRoot returns the directory to walk, searchPath joined with the
@@ -146,7 +156,7 @@ func globWalkRoot(pattern, searchPath string) (string, string) {
 	return filepath.Join(searchPath, prefix), rest
 }
 
-func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int) ([]string, error) {
+func runRipgrep(cmd execution.ProcessCommand, searchRoot string, limit int) ([]string, error) {
 	// Stream ripgrep's stdout instead of buffering the whole file list.
 	// Over a huge root (e.g. $HOME) the full --files listing can be
 	// hundreds of MB; reading it all at once and then sorting allocated
@@ -163,7 +173,7 @@ func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int) ([]string, error) {
 		return nil, fmt.Errorf("ripgrep: %w", err)
 	}
 	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	cmd.SetStderr(&stderr)
 
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("ripgrep: %w", err)
@@ -197,7 +207,7 @@ func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int) ([]string, error) {
 	_ = stdout.Close()
 	waitErr := cmd.Wait()
 	if waitErr != nil && len(matches) == 0 {
-		if ee, ok := waitErr.(*exec.ExitError); ok && ee.ExitCode() == 1 {
+		if code, ok := processExitCode(waitErr); ok && code == 1 {
 			return nil, nil // No matches.
 		}
 		return nil, fmt.Errorf("ripgrep: %w\n%s", waitErr, stderr.String())

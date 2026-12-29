@@ -96,6 +96,18 @@ type ClientWorkspace struct {
 	// minted.
 	subStarted atomic.Bool
 	subDone    chan struct{}
+	// streamMu serializes terminal capability changes with stream setup.
+	// Cancelling only streamCancel reattaches with the same replay cursor.
+	streamMu       sync.Mutex
+	streamCancel   context.CancelFunc
+	foregroundSet  bool
+	terminalOnce   sync.Once
+	hostsTerminals bool
+	// promptMu orders prompt delivery with activation replay, so a resolved
+	// prompt cannot reappear after its notification.
+	promptMu       sync.Mutex
+	promptSend     func(tea.Msg)
+	pendingPrompts map[clientPromptKey]tea.Msg
 
 	// herdrClient reports agent state to herdr when running inside
 	// a herdr-managed pane. Nil when not in a herdr environment.
@@ -109,7 +121,8 @@ type ClientWorkspace struct {
 	initAgent func(ctx context.Context) error
 	// everySession reports that the client follows every session, not
 	// one it shows: it never reports a current session.
-	everySession bool
+	everySession  bool
+	sharedProcess bool
 
 	// terminals shows the interactive terminals this client runs for the
 	// agent to the TUI, and terminalCalls cancels the calls in flight by
@@ -159,6 +172,14 @@ func WithEverySession() ClientWorkspaceOption {
 	}
 }
 
+// WithSharedProcess keeps skill discovery and terminal cleanup scoped to this
+// workspace when several clients share a process.
+func WithSharedProcess() ClientWorkspaceOption {
+	return func(w *ClientWorkspace) {
+		w.sharedProcess = true
+	}
+}
+
 // SSE reconnect backoff bounds for the workspace event stream. Declared
 // as vars (not consts) so tests can shrink the delays.
 var (
@@ -170,19 +191,14 @@ var (
 // operations through the given client SDK. The ws parameter is the
 // proto.Workspace snapshot returned by the server at creation time. The
 // snapshot's Skills field seeds a process-local skills.Manager so the
-// TUI sees discovery state before the first SSE event arrives. The
-// manager is constructed with WithGlobalMirror because the client
-// process represents exactly one workspace and the TUI reads
-// skills.GetLatestStates directly at construction time.
+// TUI sees discovery state before the first SSE event arrives. Unless
+// WithSharedProcess is set, the manager also mirrors the legacy global cache.
 func NewClientWorkspace(c *client.Client, ws proto.Workspace, opts ...ClientWorkspaceOption) *ClientWorkspace {
 	normalizeWorkspace(&ws)
-	states := protoToSkillStates(ws.Skills)
-	mgr := skills.NewManager(nil, nil, states, skills.WithGlobalMirror())
 	subCtx, subCancel := context.WithCancel(context.Background())
 	w := &ClientWorkspace{
 		client:        c,
 		ws:            ws,
-		skills:        mgr,
 		subCtx:        subCtx,
 		subCancel:     subCancel,
 		subDone:       make(chan struct{}),
@@ -194,6 +210,11 @@ func NewClientWorkspace(c *client.Client, ws proto.Workspace, opts ...ClientWork
 	for _, opt := range opts {
 		opt(w)
 	}
+	var skillOpts []skills.ManagerOption
+	if !w.sharedProcess {
+		skillOpts = append(skillOpts, skills.WithGlobalMirror())
+	}
+	w.skills = skills.NewManager(nil, nil, protoToSkillStates(ws.Skills), skillOpts...)
 	return w
 }
 
@@ -472,6 +493,19 @@ func (w *ClientWorkspace) AgentIsBusy() bool {
 		return false
 	}
 	return info.IsBusy
+}
+
+// CheckEnvironmentSwitch verifies that the source server can be reached and
+// its agent is idle. The caller also checks its visible prompts and terminals.
+func (w *ClientWorkspace) CheckEnvironmentSwitch(ctx context.Context) error {
+	info, err := w.client.GetAgentInfo(ctx, w.workspaceID())
+	if err != nil {
+		return fmt.Errorf("check current environment: %w", err)
+	}
+	if info.IsBusy {
+		return errors.New("wait for the agent to finish before switching environments")
+	}
+	return nil
 }
 
 func (w *ClientWorkspace) AgentIsSessionBusy(sessionID string) bool {
@@ -892,12 +926,15 @@ func (w *ClientWorkspace) handleTerminalCall(call proto.TerminalCall) {
 	}()
 }
 
-// forwardTerminals shows the terminals this client opens for the agent in
-// the TUI.
+// forwardTerminals subscribes before returning so the first terminal call
+// cannot arrive before its display request has a reader.
 func (w *ClientWorkspace) forwardTerminals(send func(tea.Msg)) {
-	for ev := range w.terminals.Subscribe(w.subCtx) {
-		send(ev)
-	}
+	events := w.terminals.Subscribe(w.subCtx)
+	go func() {
+		for ev := range events {
+			send(ev)
+		}
+	}()
 }
 
 // -- FileTracker --
@@ -1188,6 +1225,10 @@ func (w *ClientWorkspace) ListSkills(ctx context.Context) ([]skills.CatalogEntry
 	return result, nil
 }
 
+func (w *ClientWorkspace) SkillLatestStates() []*skills.SkillState {
+	return w.skills.States()
+}
+
 func (w *ClientWorkspace) ReadSkill(ctx context.Context, skillID string) ([]byte, skills.SkillReadResult, error) {
 	resp, err := w.client.ReadSkill(ctx, w.workspaceID(), skillID)
 	if err != nil {
@@ -1449,9 +1490,49 @@ func (w *ClientWorkspace) Subscribe(program *tea.Program) {
 		program.Quit()
 	})
 
-	w.terminals.SetAvailable(true)
-	go w.forwardTerminals(program.Send)
-	w.runSubscription(program.Send)
+	w.SubscribeTo(program.Send)
+}
+
+// SubscribeTo forwards events until Shutdown. The sender may route events to
+// successive TUI programs and must return promptly even while none is active.
+// Call it once per workspace, retaining the subscription while switching UIs.
+func (w *ClientWorkspace) SubscribeTo(send func(tea.Msg)) {
+	w.streamMu.Lock()
+	w.hostsTerminals = true
+	if !w.foregroundSet {
+		w.terminals.SetAvailable(true)
+	}
+	w.streamMu.Unlock()
+	w.promptMu.Lock()
+	w.promptSend = send
+	w.promptMu.Unlock()
+	w.terminalOnce.Do(func() { w.forwardTerminals(send) })
+	w.runSubscription(send)
+}
+
+// SetForeground controls whether this client can show interactive terminals.
+// Shared clients retain their stream's prompt capability while inactive, so
+// background jobs can wait for credentials until the user returns.
+func (w *ClientWorkspace) SetForeground(foreground bool) {
+	w.streamMu.Lock()
+	w.foregroundSet = true
+	if w.terminals.Available() == foreground {
+		w.streamMu.Unlock()
+		return
+	}
+	w.terminals.SetAvailable(foreground)
+	if !w.sharedProcess && w.streamCancel != nil {
+		w.streamCancel()
+	}
+	w.streamMu.Unlock()
+	if w.sharedProcess && foreground {
+		// Activation can precede Program.Run, so never block its caller on
+		// the first program.Send while replaying pending prompts.
+		go w.replayPendingPrompts()
+		if w.subStarted.Load() && !w.everySession {
+			go w.reportCurrentSession()
+		}
+	}
 }
 
 // maxRecoveryEscalate is the number of consecutive failed recovery
@@ -1484,7 +1565,9 @@ var recoveryCreateTimeout = 30 * time.Second
 // was published while the client was away, so every re-established stream
 // — even one that reconnects on the first try — asks the UI to resync.
 func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
-	w.subStarted.Store(true)
+	if !w.subStarted.CompareAndSwap(false, true) {
+		return
+	}
 	defer close(w.subDone)
 
 	backoff := sseReconnectInitialBackoff
@@ -1524,13 +1607,22 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 		if !w.everySession {
 			opts = append(opts, client.ViewingSession(w.viewedSession()))
 		}
-		if w.terminals.Available() {
+		w.streamMu.Lock()
+		streamCtx, streamCancel := context.WithCancel(w.subCtx)
+		w.streamCancel = streamCancel
+		if w.terminals.Available() || (w.sharedProcess && w.hostsTerminals) {
 			opts = append(opts, client.HostTerminals())
 		}
-		stream, err := w.client.SubscribeEventStream(w.subCtx, streamID, lastEventID, opts...)
+		w.streamMu.Unlock()
+		stream, err := w.client.SubscribeEventStream(streamCtx, streamID, lastEventID, opts...)
 		if err != nil {
+			refresh := streamCtx.Err() != nil
+			streamCancel()
 			if w.subCtx.Err() != nil {
 				return
+			}
+			if refresh {
+				continue
 			}
 			markDegraded(err, false)
 			if !errors.Is(err, client.ErrNotFound) {
@@ -1561,6 +1653,11 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 		if !w.everySession {
 			w.reportCurrentSession()
 		}
+		// Every stream attaches with authoritative pending prompt snapshots,
+		// including when the server cannot replay a lost resolution event.
+		w.promptMu.Lock()
+		clear(w.pendingPrompts)
+		w.promptMu.Unlock()
 		if degraded {
 			degraded = false
 			recoveryFailures = 0
@@ -1588,6 +1685,8 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 			}
 		}
 		w.setConnected(false)
+		refresh := streamCtx.Err() != nil
+		streamCancel()
 
 		// The event channel closed: the server restarted, the stream was
 		// interrupted, or the workspace briefly went away. Reconnect
@@ -1596,6 +1695,9 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 		// offline".
 		if w.subCtx.Err() != nil {
 			return
+		}
+		if refresh {
+			continue
 		}
 		markDegraded(ErrStreamClosed, false)
 		slog.Warn("Workspace event stream closed; reconnecting", "retry_in", backoff)
@@ -1785,6 +1887,9 @@ func (w *ClientWorkspace) handleEvent(ev any, send func(tea.Msg)) {
 		return
 	}
 	translated := w.translateEvent(ev)
+	if w.sharedProcess && w.deliverPrompt(translated, send) {
+		return
+	}
 	if translated != nil && send != nil {
 		send(translated)
 	}
@@ -1819,7 +1924,11 @@ func (w *ClientWorkspace) Shutdown() {
 
 	// The interactive terminals run in this process; do not leave orphan
 	// processes behind.
-	shell.GetInteractiveSessionManager().KillAll()
+	if w.sharedProcess {
+		w.terminals.KillShown()
+	} else {
+		shell.GetInteractiveSessionManager().KillAll()
+	}
 
 	// Retiring the client releases every claim it holds, on every workspace,
 	// and blocks any further create from this client ID. That is what makes
@@ -1860,8 +1969,7 @@ func (w *ClientWorkspace) awaitSubscription() {
 
 // translateEvent converts proto-typed SSE events into the domain types
 // that the TUI's Update() method expects. Skills events also update the
-// process-local skills.Manager so callers reading
-// skills.GetLatestStates see fresh data.
+// workspace's skills.Manager so SkillLatestStates sees fresh data.
 func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 	switch e := ev.(type) {
 	case pubsub.Event[proto.ToolProgress]:

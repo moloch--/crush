@@ -53,6 +53,7 @@ var (
 	ErrInvalidModel            = errors.New("invalid model selection")
 	ErrChannelOptInMismatch    = errors.New("requested channels differ from the existing workspace; channels are an explicit opt-in and are not shared across duplicate creates")
 	ErrPromptOverrideMismatch  = errors.New("another Crush session already has this directory open with different prompts; --prompt only applies to the session that opens it, so close the others and try again")
+	ErrDataDirectoryInUse      = errors.New("data directory is already in use by another workspace")
 )
 
 // DefaultCreateGrace is the window in which a client must open an SSE
@@ -113,6 +114,10 @@ type Backend struct {
 	// concurrent CreateWorkspace calls at the same path deduplicate
 	// deterministically.
 	pathIndex map[string]string
+	// dataDirectories reserves each database for one workspace directory,
+	// including creates in flight and workspaces still shutting down.
+	// Claims are guarded by mu and outlive removal from pathIndex.
+	dataDirectories []*dataDirectoryClaim
 	// pending counts CreateWorkspace calls that have committed to the
 	// slow initialization path (config/db/app setup) but have not yet
 	// registered their workspace in the map. It is guarded by mu.
@@ -243,6 +248,9 @@ type Workspace struct {
 	// is not re-validated: this assumes the directory outlives the
 	// workspace, so its inode or file ID is not reused by another one.
 	dirID dirid.ID
+	// releaseDataDirectory releases this creation's claim exactly once,
+	// after the database has finished shutting down.
+	releaseDataDirectory func()
 
 	// ctx is the workspace-scoped run context. It is derived from
 	// the backend context in CreateWorkspace and lives for the
@@ -333,6 +341,7 @@ type Workspace struct {
 // invokeShutdown calls the workspace shutdown hook if set, falling
 // back to the workspace [Workspace.Shutdown] wrapper when not.
 func (w *Workspace) invokeShutdown() {
+	defer w.releaseDataDirectoryClaim()
 	if w.shutdownFn != nil {
 		w.shutdownFn()
 		return
@@ -360,6 +369,7 @@ func (w *Workspace) invokeShutdown() {
 // is harmless; the important guarantee is that cancel -> CancelAll ->
 // runWG.Wait completes before the embedded cleanup touches the DB.
 func (w *Workspace) Shutdown() {
+	defer w.releaseDataDirectoryClaim()
 	w.stopRuns()
 	if w.App != nil {
 		w.App.Shutdown()
@@ -623,6 +633,16 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	if err := createDotCrushDir(cfg.Config().Options.DataDirectory); err != nil {
 		return nil, proto.Workspace{}, fmt.Errorf("failed to create data directory: %w", err)
 	}
+	releaseDataDirectory, err := b.reserveDataDirectory(cfg.Config().Options.DataDirectory, key, dirID)
+	if err != nil {
+		return nil, proto.Workspace{}, err
+	}
+	claimTransferred := false
+	defer func() {
+		if !claimTransferred {
+			releaseDataDirectory()
+		}
+	}()
 
 	// Record the project as local mode does, so `crush projects` and
 	// `crush stats --all` know about it. The list is only bookkeeping, so
@@ -650,18 +670,20 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 
 	wsCtx, wsCancel := context.WithCancel(b.ctx)
 	ws := &Workspace{
-		App:          appWorkspace,
-		ID:           id,
-		Path:         args.Path,
-		Cfg:          cfg,
-		Env:          args.Env,
-		Skills:       skillsMgr,
-		resolvedPath: key,
-		dirID:        dirID,
-		ctx:          wsCtx,
-		cancel:       wsCancel,
-		clients:      make(map[string]*clientState),
+		App:                  appWorkspace,
+		ID:                   id,
+		Path:                 args.Path,
+		Cfg:                  cfg,
+		Env:                  args.Env,
+		Skills:               skillsMgr,
+		resolvedPath:         key,
+		dirID:                dirID,
+		ctx:                  wsCtx,
+		cancel:               wsCancel,
+		clients:              make(map[string]*clientState),
+		releaseDataDirectory: releaseDataDirectory,
 	}
+	claimTransferred = true
 	scopePermissionPrompts(ws)
 	scopeCredentialPrompts(ws)
 	// Route channel pushes before starting MCP so an early push is not dropped.

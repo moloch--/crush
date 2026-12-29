@@ -5,17 +5,18 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/stretchr/testify/require"
 )
 
-func finishedJob(t *testing.T, command, description string) *shell.BackgroundShell {
+func finishedJob(t *testing.T, command, description string) execution.Job {
 	t.Helper()
-	m := shell.GetBackgroundShellManager()
+	m := execution.LocalJobs{}
 	job, err := m.Start(t.Context(), shell.JobScope{}, &shell.Options{WorkingDir: t.TempDir(), Coreutils: shell.CoreutilsTurtle}, command, description, 50)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = m.Kill(context.Background(), job.ID) })
-	job.Wait()
+	t.Cleanup(func() { _ = m.Kill(context.Background(), job.Info().ID) })
+	<-job.Done()
 	return job
 }
 
@@ -26,7 +27,7 @@ func TestJobReport(t *testing.T) {
 		t.Parallel()
 		job := finishedJob(t, "echo built", "build it")
 		report := jobReport(t.Context(), job, t.TempDir())
-		require.Equal(t, job.ID, report.Job)
+		require.Equal(t, job.Info().ID, report.Job)
 		require.Equal(t, "build it", report.Label)
 		require.False(t, report.Failed)
 		require.Contains(t, report.Output, "Command: echo built\nCompleted after ")

@@ -597,7 +597,7 @@ func (b *Backend) RunShellCommand(ctx context.Context, workspaceID string, req p
 		ctx = shell.WithEnv(ctx, ws.ShellEnv()...)
 	}
 	// The creating client's environment (its SSH_AUTH_SOCK, say) sits under the config's env block.
-	result, err := shell.RunAndPersist(ctx, shell.RunOptions{
+	result, err := ws.App.ExecutionEnvironment().RunAndPersist(ctx, shell.RunOptions{
 		Command:   req.Command,
 		Cwd:       ws.Path,
 		Env:       ws.Cfg.EnvOn(append(os.Environ(), ws.Env...)),

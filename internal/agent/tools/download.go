@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -41,7 +42,7 @@ func saveURL(ctx context.Context, callID string, client *http.Client, permission
 	filePath = filepathext.SmartJoin(workingDir, filePath)
 	// Symlinks are resolved, so a link inside the working directory
 	// that points outside is shown, keyed and written as its target.
-	realPath, shown := resolveTarget(root, filePath)
+	realPath, shown := resolveTarget(ctx, root, filePath)
 	relPath := shown
 	if shown == filePath {
 		rel, _ := filepath.Rel(workingDir, filePath)
@@ -118,7 +119,7 @@ func saveURL(ctx context.Context, callID string, client *http.Client, permission
 	// Write to the path that was resolved and approved, refusing any
 	// symlink that appeared along it since, such as one swapped in
 	// while the request was in flight.
-	outFile, err := fsext.CreateNoFollow(realPath, 0o666)
+	outFile, err := execution.FromContext(ctx).FS().CreateNoFollow(ctx, realPath, 0o666)
 	if err != nil {
 		return fantasy.NewTextErrorResponse("Failed to create output file: " + err.Error()), nil
 	}

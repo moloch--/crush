@@ -17,7 +17,7 @@ import (
 	"charm.land/fantasy"
 	md "github.com/JohannesKaufmann/html-to-markdown"
 	"github.com/PuerkitoBio/goquery"
-	"github.com/charmbracelet/crush/internal/fsext"
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/redact"
 )
@@ -58,13 +58,21 @@ func fetchClients(client *http.Client) (page, save *http.Client) {
 }
 
 func NewFetchTool(permissions permission.Service, workingDir string, client *http.Client) fantasy.AgentTool {
+	return NewFetchToolWithEnvironment(execution.NewLocal(), permissions, workingDir, client)
+}
+
+func NewFetchToolWithEnvironment(environment execution.Environment, permissions permission.Service, workingDir string, client *http.Client) fantasy.AgentTool {
+	if environment == nil {
+		environment = execution.NewLocal()
+	}
 	client, saveClient := fetchClients(client)
-	root := fsext.NewRoot(workingDir)
+	root := environment.FS().NewRoot(context.Background(), workingDir)
 
 	return fantasy.NewParallelAgentTool(
 		FetchToolName,
 		fetchDescription(),
 		func(ctx context.Context, params FetchParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+			ctx = execution.WithEnvironment(ctx, environment)
 			if params.URL == "" {
 				return fantasy.NewTextErrorResponse("URL parameter is required"), nil
 			}

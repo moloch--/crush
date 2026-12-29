@@ -12,6 +12,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
@@ -460,8 +461,8 @@ func TestBackgroundJobs_ScopeRefusesToGuess(t *testing.T) {
 // jobReports collects the reports a BackgroundJobs sends.
 type jobReports chan string
 
-func (r jobReports) report(sessionID string, job *shell.BackgroundShell) {
-	r <- sessionID + ":" + job.ID
+func (r jobReports) report(sessionID string, job execution.Job) {
+	r <- sessionID + ":" + job.Info().ID
 }
 
 // next returns the next report, or "" if none arrives within wait.
@@ -575,12 +576,12 @@ func TestJobReports(t *testing.T) {
 func TestJobLabel(t *testing.T) {
 	t.Parallel()
 
-	job := &shell.BackgroundShell{Command: "true &&\n" + strings.Repeat("true && ", 20) + "true"}
+	job := &labelJob{info: execution.JobInfo{Command: "true &&\n" + strings.Repeat("true && ", 20) + "true"}}
 	label := JobLabel(job)
 	require.NotContains(t, label, "\n")
 	require.LessOrEqual(t, len([]rune(label)), jobLabelWidth)
 
-	job.Description = "build it"
+	job.info.Description = "build it"
 	require.Equal(t, "build it", JobLabel(job))
 }
 
@@ -647,3 +648,11 @@ func TestJobOutputSchemaAllowsNoArguments(t *testing.T) {
 	t.Parallel()
 	require.Empty(t, NewJobOutputTool(t.TempDir(), BackgroundJobs{}, nil).Info().Required)
 }
+
+// labelJob supplies only the metadata exercised by JobLabel.
+type labelJob struct {
+	execution.Job
+	info execution.JobInfo
+}
+
+func (j *labelJob) Info() execution.JobInfo { return j.info }

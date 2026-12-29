@@ -31,6 +31,7 @@ import (
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/discover"
 	"github.com/charmbracelet/crush/internal/event"
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/gateway"
 	"github.com/charmbracelet/crush/internal/history"
@@ -200,6 +201,7 @@ type coordinator struct {
 	interactive  bool
 	askQuestions bool
 	shellOwner   any
+	environment  execution.Environment
 	shellEnv     []string
 	roots        *session.Roots
 	ledger       ledger.Service
@@ -300,6 +302,9 @@ type coordinator struct {
 // struct keeps the constructor self-documenting and avoids a long
 // positional parameter list.
 type CoordinatorOptions struct {
+	// Environment supplies the workspace's execution dependencies.
+	// Nil retains local execution for callers that construct agents directly.
+	Environment execution.Environment
 	Config      *config.ConfigStore
 	Sessions    session.Service
 	Messages    message.Service
@@ -337,6 +342,9 @@ type CoordinatorOptions struct {
 }
 
 func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, error) {
+	if opts.Environment == nil {
+		opts.Environment = execution.NewLocal()
+	}
 	// Skills are pre-discovered by the caller (see app.New /
 	// backend.CreateWorkspace) and passed in via the manager. If no
 	// manager was provided (legacy callers), fall back to an in-line
@@ -348,6 +356,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 	skillTracker := skillsMgr.NewTracker()
 
 	c := &coordinator{
+		environment:     opts.Environment,
 		cfg:             opts.Config,
 		sessions:        opts.Sessions,
 		messages:        opts.Messages,
@@ -1325,7 +1334,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	if slices.Contains(allowed, AgentDispatchToolName) {
 		crushInfoSources.ModelCatalog = func() string { return dispatchModelCatalog(c.cfg.Config()) }
 	}
-	jobs := tools.NewBackgroundJobs(c.shellOwner, c.sessions, c.roots)
+	jobs := tools.NewBackgroundJobs(c.shellOwner, c.sessions, c.roots).WithJobs(c.executionEnvironment().Jobs())
 	if c.isInteractive() && !isSubAgent {
 		jobs = jobs.WithReports(c.reportJob)
 	}
@@ -1336,12 +1345,12 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		tools.NewCrushInfoTool(c.cfg, crushInfoSources),
 		tools.NewJobOutputTool(c.cfg.Config().Options.DataDirectory, jobs, c.toolProgress),
 		tools.NewJobKillTool(jobs),
-		tools.NewEditTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
-		tools.NewFetchTool(c.permissions, c.cfg.WorkingDir(), nil),
-		tools.NewLsTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Tools.Ls),
+		tools.NewEditToolWithEnvironment(c.executionEnvironment(), c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
+		tools.NewFetchToolWithEnvironment(c.executionEnvironment(), c.permissions, c.cfg.WorkingDir(), nil),
+		tools.NewLsToolWithEnvironment(c.executionEnvironment(), c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Tools.Ls),
 		tools.NewSourcegraphTool(nil),
 		tools.NewTodosTool(c.sessions),
-		tools.NewWriteTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
+		tools.NewWriteToolWithEnvironment(c.executionEnvironment(), c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
 	)
 	allTools = append(allTools, c.readTools(c.cfg.WorkingDir(), true, model)...)
 
@@ -1423,7 +1432,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 
 	// Wrap tools with hook interception for every agent, subagents
 	// included, so a guard hook cannot be sidestepped by delegating.
-	filteredTools = wrapToolsWithHooks(filteredTools, c.hookRunner)
+	filteredTools = wrapToolsWithHooks(filteredTools, c.hookRunner, c.executionEnvironment())
 
 	return filteredTools, nil
 }
@@ -1437,9 +1446,9 @@ func (c *coordinator) readTools(workingDir string, withSkills bool, model Model)
 		tracker, skillsPaths = c.skillTracker, c.skillsMgr.ResolvedPaths()
 	}
 	return []fantasy.AgentTool{
-		tools.NewGlobTool(c.permissions, workingDir, c.cfg.Config().Tools.Glob),
-		tools.NewGrepTool(c.permissions, workingDir, c.cfg.Config().Tools.Grep),
-		tools.NewViewTool(c.lspManager, c.permissions, c.filetracker, tracker, workingDir, viewReadLimit(model), skillsPaths...),
+		tools.NewGlobToolWithEnvironment(c.executionEnvironment(), c.permissions, workingDir, c.cfg.Config().Tools.Glob),
+		tools.NewGrepToolWithEnvironment(c.executionEnvironment(), c.permissions, workingDir, c.cfg.Config().Tools.Grep),
+		tools.NewViewToolWithEnvironment(c.executionEnvironment(), c.lspManager, c.permissions, c.filetracker, tracker, workingDir, viewReadLimit(model), skillsPaths...),
 	}
 }
 

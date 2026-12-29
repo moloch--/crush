@@ -17,6 +17,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/version"
@@ -29,7 +30,9 @@ import (
 const customToolAbandonGrace = time.Second
 
 // runCustomShell is the executor behind a custom tool; tests replace it.
-var runCustomShell = shell.Run
+var runCustomShell = func(ctx context.Context, opts shell.RunOptions) error {
+	return execution.FromContext(ctx).Run(ctx, opts)
+}
 
 // GetCustomTools returns an agent tool for every enabled custom tool in
 // config, sorted by name.

@@ -276,6 +276,7 @@ type UI struct {
 	com          *common.Common
 	session      *session.Session
 	sessionFiles []SessionFile
+	environments environmentState
 
 	// wheelRemainder carries the fractional part of scaled wheel deltas so
 	// scroll speeds below 1 still accumulate into whole lines over time.
@@ -759,7 +760,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		initialSessionID:    initialSessionID,
 		freeOSMemory:        debug.FreeOSMemory,
 		continueLastSession: continueLast,
-		skillStates:         skills.GetLatestStates(),
+		skillStates:         com.Workspace.SkillLatestStates(),
 	}
 
 	status := NewStatus(com, ui)
@@ -1093,6 +1094,17 @@ func (m *UI) loadMCPrompts() tea.Msg {
 func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 	m.beginFrameUpdate()
+	if prepared, ok := msg.(environmentPreparedMsg); ok {
+		return m, m.finishEnvironmentPreparation(prepared)
+	}
+	if m.environments.preparing {
+		switch msg.(type) {
+		case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.PasteMsg,
+			tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg,
+			tea.MouseWheelMsg, common.CoalescedWheelMsg:
+			return m, nil
+		}
+	}
 	// Update terminal capabilities
 	m.caps.Update(msg)
 	m.trackTurnOutcome(msg)
@@ -3226,6 +3238,8 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	case dialog.ActionQuit:
 		m.quitting = true
 		cmds = append(cmds, tea.Quit)
+	case dialog.ActionSelectEnvironment:
+		cmds = append(cmds, m.selectEnvironment(msg.Name))
 	case dialog.ActionEnableDockerMCP:
 		m.dialog.CloseDialog(dialog.CommandsID)
 		cmds = append(cmds, m.enableDockerMCP)
@@ -6660,6 +6674,8 @@ func (m *UI) afterStop(cmd tea.Cmd) tea.Cmd {
 func (m *UI) openDialog(id string) tea.Cmd {
 	var cmds []tea.Cmd
 	switch id {
+	case dialog.EnvironmentsID:
+		cmds = append(cmds, m.openEnvironmentsDialog())
 	case dialog.SessionsID:
 		if cmd := m.openSessionsDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -6770,6 +6786,7 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 
 	commands.SetPendingPreview(m.pendingPreview)
 	commands.SetHasCheckpoint(m.session != nil && m.session.SummaryMessageID != "")
+	commands.SetHasEnvironments(m.canPickEnvironment())
 
 	m.dialog.OpenDialog(commands)
 

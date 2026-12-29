@@ -22,7 +22,6 @@ import (
 	"strings"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	fang "charm.land/fang/v2"
 	"charm.land/lipgloss/v2"
 	"charm.land/tone"
@@ -41,17 +40,14 @@ import (
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/stringext"
-	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/exitbanner"
 	ui "github.com/charmbracelet/crush/internal/ui/model"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/crush/internal/workspace"
-	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	xstrings "github.com/charmbracelet/x/exp/strings"
 	"github.com/charmbracelet/x/term"
-	"github.com/pkg/browser"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -188,44 +184,7 @@ crush --continue
 
 		event.AppInitialized()
 
-		com := common.DefaultCommon(ws)
-		model := ui.New(com, sessionID, continueLast)
-		model.SetResumeCommand(resumeCommand(cmd))
-
-		inputFilter := ui.NewFilter()
-		var env uv.Environ = os.Environ()
-		if resumeToken != "" {
-			env = append(env, ansi.ProgramResumeTokenEnv+"="+resumeToken)
-		}
-		// Don't leak the errors to the TUI
-		browser.Stderr = nil
-		browser.Stdout = nil
-		program := tea.NewProgram(
-			model,
-			tea.WithEnvironment(env),
-			tea.WithContext(cmd.Context()),
-			tea.WithFilter(inputFilter.Filter),
-		)
-		model.SetProgram(program)
-		go ws.Subscribe(program)
-
-		restoreStderr, err := detachStderr()
-		if err != nil {
-			slog.Warn("Failed to detach stderr from the terminal", "error", err)
-		}
-		_, err = program.Run()
-		restoreStderr()
-		if err != nil {
-			event.Error(err)
-			slog.Error("TUI run error", "error", err)
-			return errors.New("Crush crashed. If metrics are enabled, we were notified about it. If you'd like to report it, please copy the stacktrace above and open an issue at https://github.com/charmbracelet/crush/issues/new?template=bug.yml") //nolint:staticcheck
-		}
-		var banner config.ExitBanner
-		if cfg := com.Config(); cfg != nil {
-			banner = cfg.Options.TUI.ExitBanner
-		}
-		printSessionResume(model, com.Styles, banner)
-		return nil
+		return runInteractiveWorkspaces(cmd, ws, sessionID, continueLast)
 	},
 }
 
@@ -246,9 +205,9 @@ var heartbit = lipgloss.NewStyle().Foreground(tone.Dolly).SetString(`
 // printSessionResume prints the exit banner after the TUI exits, including the
 // session title and the hint to resume it with `crush -s <id>`. The banner
 // style decides how much of that is shown; see config.ExitBanner.
-func printSessionResume(model *ui.UI, theme *styles.Styles, banner config.ExitBanner) {
+func printSessionResume(model *ui.UI, theme *styles.Styles, banner config.ExitBanner, command string) {
 	tw, _, _ := term.GetSize(os.Stdout.Fd())
-	body := exitbanner.Render(theme, banner, model.CurrentSession(), tw)
+	body := exitbanner.RenderWithCommand(theme, banner, model.CurrentSession(), tw, command)
 	if body == "" {
 		return
 	}
@@ -510,21 +469,27 @@ func requestedPermissionMode(cmd *cobra.Command) proto.WorkspacePermissionMode {
 // setupLocalWorkspace creates an in-process app.App and wraps it in an
 // AppWorkspace. A nil store is loaded here.
 func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspace.Workspace, func(), error) {
-	debug, _ := cmd.Flags().GetBool("debug")
-	channels, _ := cmd.Flags().GetStringSlice("channels")
-	ctx := cmd.Context()
-
-	prompts, err := promptOverrides(cmd)
-	if err != nil {
-		return nil, nil, err
-	}
-
 	if store == nil {
+		var err error
 		if store, err = loadLocalConfig(cmd); err != nil {
 			return nil, nil, err
 		}
 	}
-	store.ExportEnvToProcess() // this process hosts only this workspace
+	return setupLocalWorkspaceWithOptions(cmd.Context(), cmd, store, len(store.Config().Environments) > 0, true)
+}
+
+// setupLocalWorkspaceWithOptions keeps process-wide setup on the initial
+// workspace. Profile workspaces retain their own config, skills, and jobs.
+func setupLocalWorkspaceWithOptions(ctx context.Context, cmd *cobra.Command, store *config.ConfigStore, shared, initial bool) (workspace.Workspace, func(), error) {
+	debug, _ := cmd.Flags().GetBool("debug")
+	channels, _ := cmd.Flags().GetStringSlice("channels")
+	prompts, err := promptOverrides(cmd)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !shared {
+		store.ExportEnvToProcess()
+	}
 	cwd := store.WorkingDir()
 
 	cfg := store.Config()
@@ -560,14 +525,18 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 		return nil, nil, err
 	}
 
-	logFile := filepath.Join(cfg.Options.DataDirectory, "logs", "crush.log")
-	crushlog.Setup(logFile, debug)
+	if initial {
+		logFile := filepath.Join(cfg.Options.DataDirectory, "logs", "crush.log")
+		crushlog.Setup(logFile, debug)
+	}
 
-	// Discover skills once before app.New. Local mode hosts a single
-	// workspace per process, so WithGlobalMirror keeps the package
-	// globals (which the TUI reads via skills.GetLatestStates) in sync
-	// with the manager.
-	skillsMgr := skills.NewManagerFromConfig(localSkillsDiscoveryConfig(ctx, store, conn), config.ProjectBoundary(store.WorkingDir()), skills.WithGlobalMirror())
+	// Multiple profiles use workspace-scoped skill state. The legacy global
+	// mirror remains available to a process hosting only one workspace.
+	var skillOptions []skills.ManagerOption
+	if !shared {
+		skillOptions = append(skillOptions, skills.WithGlobalMirror())
+	}
+	skillsMgr := skills.NewManagerFromConfig(localSkillsDiscoveryConfig(ctx, store, conn), config.ProjectBoundary(store.WorkingDir()), skillOptions...)
 
 	appInstance := app.New(ctx, conn, store, skillsMgr)
 	appInstance.StartMCP(ctx)
@@ -622,7 +591,13 @@ func skillOverrides(ctx context.Context, conn *sql.DB) (repoDisabled, repoEnable
 // setupClientServerWorkspace connects to a server process and wraps the
 // result in a ClientWorkspace.
 func setupClientServerWorkspace(cmd *cobra.Command) (workspace.Workspace, func(), error) {
-	c, protoWs, _, err := connectToServer(cmd)
+	return setupClientServerWorkspaceAt(cmd.Context(), cmd, "")
+}
+
+// setupClientServerWorkspaceAt opens another local project on the existing
+// server when path is nonempty, without changing the process directory.
+func setupClientServerWorkspaceAt(ctx context.Context, cmd *cobra.Command, path string) (workspace.Workspace, func(), error) {
+	c, protoWs, _, err := connectToServerAt(ctx, cmd, path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -630,7 +605,7 @@ func setupClientServerWorkspace(cmd *cobra.Command) (workspace.Workspace, func()
 	// A server that dies under the TUI is brought back the way startup
 	// brings one up. It runs to completion under the command's context, as
 	// at startup: abandoning it halfway would not stop a server it spawned.
-	clientWs := workspace.NewClientWorkspace(c, *protoWs, workspace.WithServerRespawn(
+	opts := []workspace.ClientWorkspaceOption{workspace.WithServerRespawn(
 		func(context.Context) error {
 			hostURL, err := server.ParseHostURL(clientHost)
 			if err != nil {
@@ -638,10 +613,14 @@ func setupClientServerWorkspace(cmd *cobra.Command) (workspace.Workspace, func()
 			}
 			return ensureServer(cmd, hostURL)
 		},
-	))
+	)}
+	if path != "" || len(protoWs.Config.Environments) > 0 {
+		opts = append(opts, workspace.WithSharedProcess())
+	}
+	clientWs := workspace.NewClientWorkspace(c, *protoWs, opts...)
 
 	if protoWs.Config.IsConfigured() {
-		if err := clientWs.InitCoderAgent(cmd.Context()); err != nil {
+		if err := clientWs.InitCoderAgent(ctx); err != nil {
 			slog.Error("Failed to initialize coder agent", "error", err)
 		}
 	}
@@ -655,6 +634,10 @@ func setupClientServerWorkspace(cmd *cobra.Command) (workspace.Workspace, func()
 // connectToServer ensures the server is running, creates a client and
 // workspace, and returns a cleanup function that deletes the workspace.
 func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func(), error) {
+	return connectToServerAt(cmd.Context(), cmd, "")
+}
+
+func connectToServerAt(ctx context.Context, cmd *cobra.Command, path string) (*client.Client, *proto.Workspace, func(), error) {
 	hostURL, err := server.ParseHostURL(clientHost)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("invalid host URL: %v", err)
@@ -673,9 +656,16 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	channels, _ := cmd.Flags().GetStringSlice("channels")
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 
-	cwd, err := resolveClientCwd(cmd)
-	if err != nil {
-		return nil, nil, nil, err
+	cwd := path
+	if cwd == "" {
+		cwd, err = resolveClientCwd(cmd)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	} else {
+		// A profile uses its project's configured data directory. The
+		// startup --data-dir belongs only to the initial workspace.
+		dataDir = ""
 	}
 
 	c, err := newClient(cwd, hostURL)
@@ -702,10 +692,15 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 		Env:            os.Environ(),
 	}
 
-	ws, err := createWorkspaceOnLiveServer(cmd.Context(), c, wsReq, func() error {
+	ws, err := createWorkspaceOnLiveServer(ctx, c, wsReq, func() error {
 		return replaceExitingServer(cmd, hostURL)
 	})
 	if err != nil {
+		if path != "" {
+			// Cancellation may race a successful server-side create. Retire
+			// this profile's client so a late response cannot strand a claim.
+			sayGoodbye(c, "")
+		}
 		return nil, nil, nil, err
 	}
 	warnPermissionMode(os.Stderr, wsPermMode, ws.PermissionMode)
@@ -714,7 +709,7 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 		event.Init()
 	}
 
-	if ws.Config != nil {
+	if path == "" && ws.Config != nil {
 		logFile := filepath.Join(ws.Config.Options.DataDirectory, "logs", "crush.log")
 		if err := crushlog.SetFile(logFile); err != nil {
 			slog.Warn("Failed to close the client startup log", "error", err)

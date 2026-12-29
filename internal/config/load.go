@@ -278,6 +278,10 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 			return nil, fmt.Errorf("invalid JSON in config file %s", store.workspacePath)
 		}
 		wsData = migrateCatwalkV2File(store.workspacePath, wsData)
+		wsData, err = anchorEnvironmentPaths(wsData, filepath.Dir(store.workspacePath))
+		if err != nil {
+			return nil, fmt.Errorf("invalid environments in config file %s: %w", store.workspacePath, err)
+		}
 		merged, mergeErr := loadFromBytes(append([][]byte{mustMarshalConfig(cfg)}, wsData))
 		if mergeErr == nil {
 			// Preserve defaults that setDefaults already applied.
@@ -296,6 +300,9 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	}
 	if err := cfg.ValidateCustomTools(); err != nil {
 		return nil, fmt.Errorf("invalid tool configuration: %w", err)
+	}
+	if err := cfg.ValidateEnvironments(); err != nil {
+		return nil, fmt.Errorf("invalid environment configuration: %w", err)
 	}
 
 	if err := cfg.ValidatePrompts(); err != nil {
@@ -1367,6 +1374,10 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 					return nil, nil, fmt.Errorf("shell config %s produced invalid JSON", path)
 				}
 				jsonBytes = anchorPromptPaths(jsonBytes, dir)
+				jsonBytes, err = anchorEnvironmentPaths(jsonBytes, dir)
+				if err != nil {
+					return nil, nil, fmt.Errorf("invalid environments in config file %s: %w", path, err)
+				}
 				addTopLevelKeys(shDirKeys, dir, jsonBytes)
 				configs = append(configs, jsonBytes)
 				loaded = append(loaded, path)
@@ -1380,6 +1391,10 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 			}
 			data = migrateCatwalkV2File(path, data)
 			data = anchorPromptPaths(data, dir)
+			data, err = anchorEnvironmentPaths(data, dir)
+			if err != nil {
+				return nil, nil, fmt.Errorf("invalid environments in config file %s: %w", path, err)
+			}
 			addTopLevelKeys(jsonDirKeys, dir, data)
 			configs = append(configs, data)
 			loaded = append(loaded, path)

@@ -57,10 +57,11 @@ type Commands struct {
 		Close key.Binding
 	}
 
-	sessionID  string
-	hasSession bool
-	hasTodos   bool
-	hasQueue   bool
+	sessionID       string
+	hasSession      bool
+	hasTodos        bool
+	hasQueue        bool
+	hasEnvironments bool
 	// transparent is whether the background color is off on screen,
 	// which a host theme can make differ from the config.
 	transparent bool
@@ -457,6 +458,9 @@ func (c *Commands) defaultCommands() []*CommandItem {
 		NewCommandItem(c.com.Styles, "switch_session", "Sessions", "ctrl+s", ActionOpenDialog{SessionsID}),
 		NewCommandItem(c.com.Styles, "switch_model", "Switch Model", "ctrl+l", ActionOpenDialog{ModelsID}),
 	}
+	if c.hasEnvironments {
+		commands = append(commands, NewCommandItem(c.com.Styles, "switch_environment", "Switch environment", "", ActionOpenDialog{EnvironmentsID}))
+	}
 
 	// Only show compact command if there's an active session
 	if c.hasSession {
@@ -634,6 +638,17 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	)
 
 	return commands
+}
+
+// SetHasEnvironments shows the picker when the frontend supports switching.
+func (c *Commands) SetHasEnvironments(has bool) {
+	if c.hasEnvironments == has {
+		return
+	}
+	c.hasEnvironments = has
+	if c.selected == SystemCommands {
+		c.rebuildCommandItems()
+	}
 }
 
 // SetCustomCommands sets the custom commands and refreshes the view if user commands are currently displayed.

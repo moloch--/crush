@@ -276,8 +276,8 @@ piece of config as it runs, so later lines win, and `remove`, `rm`, and
 
 ## Command reference
 
-The sections below read like CLI help. Entity commands use `add` to create or
-update something and `remove` (or `rm`) to delete it. Booleans accept
+The sections below read like CLI help. Most entity commands use `add` to
+create or update something and `remove` (or `rm`) to delete it. Booleans accept
 `true/false/1/0/yes/no`, in any case.
 
 ```text
@@ -288,6 +288,7 @@ Available Commands:
   lsp           Manage language servers
   hook          Manage hooks
   tool          Manage custom agent tools
+  environment   Name local project directories
   permissions   Configure tool permissions
   option        Configure general Crush behavior
 ```
@@ -302,6 +303,7 @@ Detailed references live on their own pages:
 | `lsp`         | [Commands](/configuration/commands#lsp)         |
 | `hook`        | [Commands](/configuration/commands#hook)        |
 | `tool`        | [Tool Reference](/plugins/tool-reference)       |
+| `environment` | [Environments](/configuration/environments)    |
 | `permissions` | [Commands](/configuration/commands#permissions) |
 | `option`      | [Options](/configuration/options)               |
 

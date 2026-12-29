@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
 )
@@ -27,7 +28,7 @@ func inRoots(ctx context.Context, path string) bool { return rootOf(ctx, path) !
 func rootOf(ctx context.Context, path string) string {
 	roots, _ := ctx.Value(rootsContextKey{}).([]string)
 	for _, root := range roots {
-		if real, err := filepath.EvalSymlinks(root); err == nil {
+		if real, err := execution.FromContext(ctx).FS().EvalSymlinks(ctx, root); err == nil {
 			root = real
 		}
 		rel, err := filepath.Rel(root, path)
@@ -57,8 +58,8 @@ func askOutside(ctx context.Context, permissions permission.Service, req permiss
 // approved even if path is a symlink. shown is what the permission prompt
 // names and keys its grant on: path itself when it stays inside the root,
 // the physical target when it escapes.
-func resolveTarget(root fsext.Root, path string) (real, shown string) {
-	real, inside := root.Resolve(path)
+func resolveTarget(ctx context.Context, root fsext.Root, path string) (real, shown string) {
+	real, inside := execution.FromContext(ctx).FS().Resolve(ctx, root, path)
 	if inside {
 		return real, path
 	}

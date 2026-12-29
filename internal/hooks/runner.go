@@ -33,6 +33,13 @@ var runShell = shell.Run
 // store picks up reloads with no extra wiring.
 type Source func() map[string][]HookConfig
 
+// ShellRunner executes hook commands with [shell.Run]'s error and stream
+// conventions. Implementations must support concurrent calls and honor
+// context cancellation.
+type ShellRunner interface {
+	Run(context.Context, shell.RunOptions) error
+}
+
 // Static returns a Source that always yields the same hooks.
 func Static(hooks map[string][]HookConfig) Source {
 	return func() map[string][]HookConfig { return hooks }
@@ -54,6 +61,8 @@ type Runner struct {
 	// shellEnv overrides the environment of every hook command.
 	shellEnv []string
 
+	shellRunner ShellRunner
+
 	baseEnv    func() []string // environment hook commands start from; see [WithBaseEnv]
 	matchersMu sync.Mutex
 	matchers   map[string]*regexp.Regexp // nil value: pattern did not compile
@@ -61,6 +70,14 @@ type Runner struct {
 
 // RunnerOption configures a Runner created by [NewRunner].
 type RunnerOption func(*Runner)
+
+// WithShellRunner returns a RunnerOption that executes hook commands with
+// runner. A nil runner keeps the default shell execution.
+func WithShellRunner(runner ShellRunner) RunnerOption {
+	return func(r *Runner) {
+		r.shellRunner = runner
+	}
+}
 
 // WithCoreutils returns a RunnerOption that resolves the coreutils mode
 // through src on every hook run.
@@ -217,10 +234,10 @@ func (r *Runner) matcher(h HookConfig) *regexp.Regexp {
 
 // runOne executes a single hook command and returns its result.
 //
-// Execution goes through Crush's embedded POSIX shell (shell.Run) so the
-// same interpreter, builtins, and coreutils are visible to hooks as to
-// the bash tool. BlockFuncs are intentionally omitted: hooks are
-// user-authored config that carry the same trust as a shell alias.
+// Execution uses the configured ShellRunner, or Crush's embedded POSIX
+// shell (shell.Run) by default. BlockFuncs are intentionally omitted:
+// hooks are user-authored config that carry the same trust as a shell
+// alias.
 //
 // A hook that cannot render a verdict (a timeout, a non-blocking error, a
 // command that cannot run) is "no opinion", or a denial when failClosed is
@@ -254,7 +271,7 @@ func (r *Runner) runOne(parentCtx context.Context, hook HookConfig, envVars []st
 	var stdout, stderr bytes.Buffer
 	done := make(chan error, 1)
 	go func() {
-		done <- runShell(ctx, shell.RunOptions{
+		opts := shell.RunOptions{
 			Command:   hook.Command,
 			Cwd:       r.cwd,
 			Env:       envVars,
@@ -262,7 +279,12 @@ func (r *Runner) runOne(parentCtx context.Context, hook HookConfig, envVars []st
 			Stdout:    &stdout,
 			Stderr:    &stderr,
 			Coreutils: coreutils,
-		})
+		}
+		if r.shellRunner != nil {
+			done <- r.shellRunner.Run(ctx, opts)
+			return
+		}
+		done <- runShell(ctx, opts)
 	}()
 
 	var err error

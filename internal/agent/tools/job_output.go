@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/pubsub"
-	"github.com/charmbracelet/crush/internal/shell"
 )
 
 const (
@@ -55,7 +55,7 @@ func newJobOutputTool(spillDir string, jobs BackgroundJobs, progress pubsub.Publ
 				return listJobs(ctx, jobs)
 			}
 
-			bgManager := shell.GetBackgroundShellManager()
+			bgManager := jobs.executor(ctx)
 			scope, err := jobs.Scope(ctx)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(err.Error()), nil
@@ -86,10 +86,10 @@ func newJobOutputTool(spillDir string, jobs BackgroundJobs, progress pubsub.Publ
 
 			metadata := JobOutputResponseMetadata{
 				ShellID:          params.ShellID,
-				Command:          bgShell.Command,
-				Description:      bgShell.Description,
+				Command:          bgShell.Info().Command,
+				Description:      bgShell.Info().Description,
 				Done:             result.Done,
-				WorkingDirectory: bgShell.WorkingDir,
+				WorkingDirectory: bgShell.Info().WorkingDir,
 			}
 
 			text := fmt.Sprintf("Status: %s\n\n%s", status, result.Text)
@@ -103,7 +103,7 @@ func newJobOutputTool(spillDir string, jobs BackgroundJobs, progress pubsub.Publ
 
 // waitWithProgress blocks until the shell finishes or ctx is cancelled,
 // publishing live output while it waits.
-func waitWithProgress(ctx context.Context, bgShell *shell.BackgroundShell, progress *progressReporter) {
+func waitWithProgress(ctx context.Context, bgShell execution.Job, progress *progressReporter) {
 	select {
 	case <-ctx.Done():
 		return

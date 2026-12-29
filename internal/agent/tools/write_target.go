@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/fsext"
 )
 
@@ -25,12 +26,12 @@ type writeTarget struct {
 }
 
 func newWriteTarget(ctx context.Context, root fsext.Root, path string) writeTarget {
-	physical, inside := root.Resolve(path)
+	physical, inside := execution.FromContext(ctx).FS().Resolve(ctx, root, path)
 	t := writeTarget{path: path, physical: physical, shown: path, grantPath: root.Lexical}
 	if !inside {
 		t.shown = physical
 	}
-	t.missing = !exists(physical)
+	t.missing = !exists(ctx, physical)
 	rel, _ := root.Rel(physical)
 	if extra := rootOf(ctx, physical); !inside && extra != "" {
 		inside, t.grantPath = true, extra
@@ -43,8 +44,8 @@ func newWriteTarget(ctx context.Context, root fsext.Root, path string) writeTarg
 	return t
 }
 
-func exists(path string) bool {
-	_, err := os.Lstat(path)
+func exists(ctx context.Context, path string) bool {
+	_, err := execution.FromContext(ctx).FS().Lstat(ctx, path)
 	return !os.IsNotExist(err)
 }
 
@@ -60,12 +61,12 @@ func inGitDir(rel string) bool {
 // its path while the prompt was open. Call it only once permission is granted.
 func (t writeTarget) replace(ctx context.Context, seen, content string) error {
 	// The host below goes by path, following whatever links it has by now.
-	if physical, err := fsext.ResolvePath(t.path); err != nil || physical != t.physical {
+	if physical, err := execution.FromContext(ctx).FS().ResolvePath(ctx, t.path); err != nil || physical != t.physical {
 		return fmt.Errorf("%s no longer leads to the approved file %s", t.path, t.physical)
 	}
 	// An editor may still hold a deleted file, so only the disk says whether
 	// a missing one is still missing.
-	if !t.missing || exists(t.physical) {
+	if !t.missing || exists(ctx, t.physical) {
 		current, err := readFile(ctx, t.path)
 		if err != nil && !os.IsNotExist(err) {
 			return err
@@ -74,13 +75,13 @@ func (t writeTarget) replace(ctx context.Context, seen, content string) error {
 			return fmt.Errorf("%s changed while waiting for permission; read it again before modifying it", t.path)
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(t.physical), 0o755); err != nil {
+	if err := execution.FromContext(ctx).FS().MkdirAll(ctx, filepath.Dir(t.physical), 0o755); err != nil {
 		return fmt.Errorf("failed to create parent directories: %w", err)
 	}
 	if ok, err := writeHost(ctx, t.path, content); ok {
 		return err
 	}
-	f, err := fsext.CreateNoFollow(t.physical, 0o644)
+	f, err := execution.FromContext(ctx).FS().CreateNoFollow(ctx, t.physical, 0o644)
 	if err != nil {
 		return err
 	}

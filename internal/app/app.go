@@ -26,6 +26,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/event"
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/format"
 	"github.com/charmbracelet/crush/internal/herdr"
@@ -66,6 +67,8 @@ type UpdateAvailableMsg struct {
 type CatalogsRefreshedMsg struct{}
 
 type App struct {
+	environment execution.Environment
+
 	Sessions    session.Service
 	Messages    message.Service
 	Ledger      ledger.Service
@@ -96,10 +99,14 @@ type App struct {
 
 	config *config.ConfigStore
 
-	serviceEventsWG *sync.WaitGroup
-	eventsCtx       context.Context
-	events          *pubsub.Broker[tea.Msg]
-	tuiWG           *sync.WaitGroup
+	serviceEventsWG  *sync.WaitGroup
+	eventsCtx        context.Context
+	events           *pubsub.Broker[tea.Msg]
+	tuiWG            *sync.WaitGroup
+	tuiMu            sync.Mutex
+	tuiStopped       bool
+	tuiCancels       []context.CancelFunc
+	tuiForegroundSet bool
 	// hostsTUI is set once a TUI in this process subscribes; its terminals
 	// are then all this process's.
 	hostsTUI atomic.Bool
@@ -147,7 +154,8 @@ type App struct {
 // caller's pooled database reference, which App.Shutdown releases. The
 // coder agent is not built here: only the caller knows whether the app is
 // interactive, so it calls InitCoderAgent or InitCoderAgentNonInteractive.
-func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager) *App {
+func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager, opts ...Option) *App {
+	environment := executionEnvironment(opts)
 	q := db.New(conn)
 	sessions := session.NewService(q, conn)
 	messages := message.NewService(q)
@@ -166,7 +174,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		return store.Config().Hooks
 	}, store.WorkingDir(), store.WorkingDir(), hooks.WithCoreutils(func() shell.CoreutilsMode {
 		return store.Config().Options.GetCoreutils()
-	}), hooks.WithShellEnv(shellEnv...), hooks.WithBaseEnv(store.Env))
+	}), hooks.WithShellEnv(shellEnv...), hooks.WithBaseEnv(store.Env), hooks.WithShellRunner(environment))
 
 	permSvc := permission.NewPermissionService(store.WorkingDir(), allowedTools, permissionHooks{hookRunner})
 	if store.Overrides().PermissionMode != permission.PermissionModeNormal {
@@ -174,6 +182,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	}
 
 	app := &App{
+		environment: environment,
 		Sessions:    sessions,
 		Messages:    messages,
 		Ledger:      ledger.NewService(q),
@@ -929,6 +938,7 @@ func (app *App) initCoderAgentWith(ctx context.Context, interactive, askQuestion
 		QueueChanged: app.queueChanges,
 		Skills:       app.Skills,
 		HookRunner:   app.hookRunner,
+		Environment:  app.ExecutionEnvironment(),
 		Interactive:  interactive,
 		AskQuestions: askQuestions,
 		ShellOwner:   app,
@@ -972,7 +982,7 @@ func (app *App) RunningBackgroundJobs(ctx context.Context, sessionID string) int
 	if err != nil || root == "" {
 		return 0
 	}
-	return shell.GetBackgroundShellManager().Running(shell.JobScope{Owner: app, Session: root})
+	return app.ExecutionEnvironment().Jobs().Running(shell.JobScope{Owner: app, Session: root})
 }
 
 // Subscribe sends events to the TUI as tea.Msgs.
@@ -982,24 +992,37 @@ func (app *App) Subscribe(program *tea.Program) {
 		program.Quit()
 	})
 
-	app.tuiWG.Add(1)
+	app.SubscribeTo(program.Send)
+}
+
+// SubscribeTo forwards events until the app shuts down. The sender may route
+// events to successive TUI programs without restarting the subscription. It
+// must return promptly, including when no program is active.
+func (app *App) SubscribeTo(send func(tea.Msg)) {
+	app.tuiMu.Lock()
+	if app.tuiStopped {
+		app.tuiMu.Unlock()
+		return
+	}
 	tuiCtx, tuiCancel := context.WithCancel(app.globalCtx)
-	app.cleanupFuncs = append(app.cleanupFuncs, func(context.Context) error {
-		slog.Debug("Cancelling TUI message handler")
-		tuiCancel()
-		app.tuiWG.Wait()
-		return nil
-	})
-	defer app.tuiWG.Done()
+	app.tuiCancels = append(app.tuiCancels, tuiCancel)
+	app.tuiWG.Add(1)
 
 	// An interactive UI is attached: interactive terminal sessions can now
 	// be driven by a person instead of failing fast.
 	app.hostsTUI.Store(true)
-	if app.Terminal != nil {
+	if app.Terminal != nil && !app.tuiForegroundSet {
 		app.Terminal.SetAvailable(true)
 	}
-
+	foreground := app.Terminal != nil && app.Terminal.Available()
 	events := app.events.Subscribe(tuiCtx)
+	app.tuiMu.Unlock()
+	defer app.tuiWG.Done()
+	defer tuiCancel()
+	if foreground {
+		app.replayPendingPrompts()
+	}
+
 	for {
 		select {
 		case <-tuiCtx.Done():
@@ -1010,9 +1033,63 @@ func (app *App) Subscribe(program *tea.Program) {
 				slog.Debug("TUI message channel closed")
 				return
 			}
-			program.Send(ev.Payload)
+			send(ev.Payload)
 		}
 	}
+}
+
+// SetForeground controls whether this app can show interactive terminals.
+// Moving the UI elsewhere leaves its agents and background jobs alive.
+func (app *App) SetForeground(foreground bool) {
+	app.tuiMu.Lock()
+	app.tuiForegroundSet = true
+	foreground = foreground && !app.tuiStopped
+	if app.Terminal != nil {
+		app.Terminal.SetAvailable(foreground)
+	}
+	app.tuiMu.Unlock()
+	if foreground {
+		app.replayPendingPrompts()
+	}
+}
+
+// replayPendingPrompts lets a replacement UI recover requests that arrived
+// while another workspace was in the foreground.
+func (app *App) replayPendingPrompts() {
+	if app.Permissions != nil {
+		for _, req := range app.Permissions.ActiveRequests() {
+			app.SendEvent(pubsub.Event[permission.PermissionRequest]{Type: pubsub.CreatedEvent, Payload: req})
+		}
+	}
+	if app.Questions != nil {
+		for _, req := range app.Questions.Pending() {
+			app.SendEvent(pubsub.Event[question.Request]{Type: pubsub.CreatedEvent, Payload: req})
+		}
+	}
+	if app.SSHPrompts != nil {
+		for _, req := range app.SSHPrompts.Pending() {
+			app.SendEvent(pubsub.Event[sshaskpass.PromptRequest]{Type: pubsub.CreatedEvent, Payload: req})
+		}
+	}
+	if app.PinentryPrompts != nil {
+		for _, req := range app.PinentryPrompts.Pending() {
+			app.SendEvent(pubsub.Event[pinentry.PromptRequest]{Type: pubsub.CreatedEvent, Payload: req})
+		}
+	}
+}
+
+func (app *App) stopTUISubscriptions() {
+	app.tuiMu.Lock()
+	app.tuiStopped = true
+	if app.Terminal != nil {
+		app.Terminal.SetAvailable(false)
+	}
+	for _, cancel := range app.tuiCancels {
+		cancel()
+	}
+	app.tuiCancels = nil
+	app.tuiMu.Unlock()
+	app.tuiWG.Wait()
 }
 
 // Shutdown performs a graceful shutdown of the application.
@@ -1049,6 +1126,7 @@ func (app *App) Shutdown() {
 
 	// Now run remaining cleanup tasks in parallel.
 	var wg sync.WaitGroup
+	wg.Go(app.stopTUISubscriptions)
 
 	// Send exit event
 	wg.Go(func() {
@@ -1059,7 +1137,7 @@ func (app *App) Shutdown() {
 	// shared by the whole process, and the server hosts one app per
 	// workspace, so other workspaces' shells must keep running.
 	wg.Go(func() {
-		shell.GetBackgroundShellManager().KillOwned(shutdownCtx, app)
+		app.ExecutionEnvironment().Jobs().KillOwned(shutdownCtx, app)
 	})
 
 	// Kill the interactive terminal sessions. A TUI in this process owns

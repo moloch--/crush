@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/fsext"
@@ -113,12 +114,29 @@ func NewViewTool(
 	readLimit int,
 	skillsRoots ...string,
 ) fantasy.AgentTool {
-	root := fsext.NewRoot(workingDir)
+	return NewViewToolWithEnvironment(execution.NewLocal(), lspManager, permissions, filetracker, skillTracker, workingDir, readLimit, skillsRoots...)
+}
+
+func NewViewToolWithEnvironment(environment execution.Environment,
+	lspManager *lsp.Manager,
+	permissions permission.Service,
+	filetracker filetracker.Service,
+	skillTracker *skills.Tracker,
+	workingDir string,
+	readLimit int,
+	skillsRoots ...string,
+) fantasy.AgentTool {
+	if environment == nil {
+		environment = execution.NewLocal()
+	}
+	root := environment.FS().NewRoot(context.Background(), workingDir)
 	readLimit = cmp.Or(readLimit, DefaultReadLimit)
 	return fantasy.NewAgentTool(
 		ViewToolName,
 		viewDescription(readLimit),
 		func(ctx context.Context, params ViewParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+			ctx = execution.WithEnvironment(ctx, environment)
+			fs := execution.FromContext(ctx).FS()
 			if params.FilePath == "" {
 				return fantasy.NewTextErrorResponse("file_path is required"), nil
 			}
@@ -138,7 +156,7 @@ func NewViewTool(
 			}
 
 			// Skill files are read without asking; anything else outside the working directory asks.
-			realPath, inside := root.Resolve(filePath)
+			realPath, inside := fs.Resolve(ctx, root, filePath)
 			isSkillFile := isInSkillsPath(realPath, skillsRoots)
 			if !inside && !isSkillFile {
 				granted, err := askOutside(ctx, permissions, permission.CreatePermissionRequest{
@@ -166,14 +184,14 @@ func NewViewTool(
 			}
 
 			// Check if file exists
-			fileInfo, err := os.Stat(realPath)
+			fileInfo, err := fs.Stat(ctx, realPath)
 			if err != nil {
 				if os.IsNotExist(err) {
 					// Try to offer suggestions for similarly named files
 					dir := filepath.Dir(filePath)
 					base := filepath.Base(filePath)
 
-					dirEntries, dirErr := os.ReadDir(dir)
+					dirEntries, dirErr := fs.ReadDir(ctx, dir)
 					if dirErr == nil {
 						var suggestions []string
 						for _, entry := range dirEntries {
@@ -221,7 +239,7 @@ func NewViewTool(
 					return UnsupportedMediaResponse(GetModelNameFromContext(ctx)), nil
 				}
 
-				imageData, readErr := os.ReadFile(realPath)
+				imageData, readErr := fs.ReadFile(ctx, realPath)
 				if readErr != nil {
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to read image file: %s", readErr)), nil
 				}
@@ -279,11 +297,13 @@ func NewViewTool(
 
 			meta := ViewResponseMetadata{FilePath: filePath}
 			if isSkillFile {
-				if skill, err := skills.Parse(realPath); err == nil {
-					meta.ResourceType = ViewResourceSkill
-					meta.ResourceName = skill.Name
-					meta.ResourceDescription = skill.Description
-					skillTracker.MarkLoaded(skill.Name)
+				if data, err := fs.ReadFile(ctx, realPath); err == nil {
+					if skill, err := skills.ParseContent(data); err == nil {
+						meta.ResourceType = ViewResourceSkill
+						meta.ResourceName = skill.Name
+						meta.ResourceDescription = skill.Description
+						skillTracker.MarkLoaded(skill.Name)
+					}
 				}
 			}
 

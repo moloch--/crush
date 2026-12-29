@@ -30,9 +30,10 @@ type header struct {
 	logo        string
 	compactLogo string
 
-	com     *common.Common
-	width   int
-	compact bool
+	com         *common.Common
+	width       int
+	compact     bool
+	environment string
 }
 
 // newHeader creates a new header model.
@@ -95,6 +96,12 @@ func (h *header) drawHeader(
 
 	if !compact || session == nil {
 		uv.NewStyledString(h.logo).Draw(scr, area)
+		if label := h.environmentLabel(max(0, area.Dx()/3)); label != "" && area.Dy() > 0 {
+			labelArea := area
+			labelArea.Min.X = max(area.Min.X, area.Max.X-lipgloss.Width(label)-rightPadding)
+			labelArea.Max.Y = area.Min.Y + 1
+			uv.NewStyledString(label).Draw(scr, labelArea)
+		}
 		return
 	}
 
@@ -104,6 +111,9 @@ func (h *header) drawHeader(
 
 	var b strings.Builder
 	b.WriteString(h.compactLogo)
+	if label := h.environmentLabel(max(0, width/4)); label != "" {
+		b.WriteString(label + " ")
+	}
 
 	availDetailWidth := width - leftPadding - rightPadding - lipgloss.Width(b.String()) - minHeaderDiags - diagToDetailsSpacing
 	details := renderHeaderDetails(
@@ -141,6 +151,15 @@ func (h *header) drawHeader(
 		t.Header.Wrapper.Padding(0, rightPadding, 0, leftPadding).Render(b.String()),
 	)
 	view.Draw(scr, area)
+}
+
+// environmentLabel fits the active profile into the existing header row.
+func (h *header) environmentLabel(width int) string {
+	if h.environment == "" || width <= 0 {
+		return ""
+	}
+	label := ansi.Truncate("Env: "+h.environment, width, "…")
+	return h.com.Styles.Header.Percentage.Render(label)
 }
 
 // renderHeaderDetails renders the details section of the header.

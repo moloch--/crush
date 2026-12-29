@@ -12,6 +12,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/aymanbagabas/go-udiff"
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/fsext"
@@ -74,11 +75,25 @@ func NewEditTool(
 	filetracker filetracker.Service,
 	workingDir string,
 ) fantasy.AgentTool {
-	root := fsext.NewRoot(workingDir)
+	return NewEditToolWithEnvironment(execution.NewLocal(), lspManager, permissions, files, filetracker, workingDir)
+}
+
+func NewEditToolWithEnvironment(environment execution.Environment,
+	lspManager *lsp.Manager,
+	permissions permission.Service,
+	files history.Service,
+	filetracker filetracker.Service,
+	workingDir string,
+) fantasy.AgentTool {
+	if environment == nil {
+		environment = execution.NewLocal()
+	}
+	root := environment.FS().NewRoot(context.Background(), workingDir)
 	return fantasy.NewAgentTool(
 		EditToolName,
 		editDescription,
 		func(ctx context.Context, params EditParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+			ctx = execution.WithEnvironment(ctx, environment)
 			if params.FilePath == "" {
 				return fantasy.NewTextErrorResponse("file_path is required"), nil
 			}
@@ -204,7 +219,7 @@ func commitFileChange(edit editContext, sessionID string, target writeTarget, ol
 }
 
 func loadExistingFile(edit editContext, filePath, sessionError string) (sessionID, rawContent, oldContent string, resp fantasy.ToolResponse, err error) {
-	fileInfo, err := os.Stat(filePath)
+	fileInfo, err := execution.FromContext(edit.ctx).FS().Stat(edit.ctx, filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("file not found: %s", filePath)), nil

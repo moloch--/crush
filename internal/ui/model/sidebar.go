@@ -153,6 +153,11 @@ func (m *UI) updateSidebarScrollState() {
 			Hyper: m.com.IsHyper(),
 		}), "")
 	}
+	if m.header != nil {
+		if label := m.header.environmentLabel(contentWidth); label != "" {
+			sidebarLogo = lipgloss.JoinVertical(lipgloss.Left, sidebarLogo, label, "")
+		}
+	}
 
 	var logoRect, contentRect image.Rectangle
 	layout.Vertical(

@@ -12,8 +12,8 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/filepathext"
-	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
 )
 
@@ -72,12 +72,21 @@ func lsDescription() string {
 }
 
 func NewLsTool(permissions permission.Service, workingDir string, lsConfig config.ToolLs) fantasy.AgentTool {
-	root := fsext.NewRoot(workingDir)
+	return NewLsToolWithEnvironment(execution.NewLocal(), permissions, workingDir, lsConfig)
+}
+
+func NewLsToolWithEnvironment(environment execution.Environment, permissions permission.Service, workingDir string, lsConfig config.ToolLs) fantasy.AgentTool {
+	if environment == nil {
+		environment = execution.NewLocal()
+	}
+	root := environment.FS().NewRoot(context.Background(), workingDir)
 	return fantasy.NewAgentTool(
 		LSToolName,
 		lsDescription(),
 		func(ctx context.Context, params LSParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			searchPath, err := fsext.Expand(cmp.Or(params.Path, workingDir))
+			ctx = execution.WithEnvironment(ctx, environment)
+			fs := execution.FromContext(ctx).FS()
+			searchPath, err := fs.Expand(ctx, cmp.Or(params.Path, workingDir))
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("error expanding path: %v", err)), nil
 			}
@@ -85,7 +94,7 @@ func NewLsTool(permissions permission.Service, workingDir string, lsConfig confi
 			searchPath = filepathext.SmartJoin(workingDir, searchPath)
 
 			// Symlinks are resolved, so a link inside the working directory that points outside still asks.
-			realPath, inside := root.Resolve(searchPath)
+			realPath, inside := fs.Resolve(ctx, root, searchPath)
 			if !inside {
 				granted, err := askOutside(ctx, permissions, permission.CreatePermissionRequest{
 					Path:        realPath,
@@ -108,7 +117,7 @@ func NewLsTool(permissions permission.Service, workingDir string, lsConfig confi
 				}
 			}
 
-			output, metadata, err := ListDirectoryTree(realPath, searchPath, params, lsConfig)
+			output, metadata, err := listDirectoryTree(ctx, realPath, searchPath, params, lsConfig)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}
@@ -123,13 +132,18 @@ func NewLsTool(permissions permission.Service, workingDir string, lsConfig confi
 
 // ListDirectoryTree lists realPath and labels the tree with shownPath, the path that was asked for.
 func ListDirectoryTree(realPath, shownPath string, params LSParams, lsConfig config.ToolLs) (string, LSResponseMetadata, error) {
-	if _, err := os.Stat(realPath); os.IsNotExist(err) {
+	return listDirectoryTree(context.Background(), realPath, shownPath, params, lsConfig)
+}
+
+func listDirectoryTree(ctx context.Context, realPath, shownPath string, params LSParams, lsConfig config.ToolLs) (string, LSResponseMetadata, error) {
+	if _, err := execution.FromContext(ctx).FS().Stat(ctx, realPath); os.IsNotExist(err) {
 		return "", LSResponseMetadata{}, fmt.Errorf("path does not exist: %s", shownPath)
 	}
 
 	depth, limit := lsConfig.Limits()
 	maxFiles := cmp.Or(limit, maxLSFiles)
-	files, truncated, err := fsext.ListDirectory(
+	files, truncated, err := execution.FromContext(ctx).FS().ListDirectory(
+		ctx,
 		realPath,
 		params.Ignore,
 		cmp.Or(params.Depth, depth),

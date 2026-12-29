@@ -101,6 +101,15 @@ func TestRenderCompactIsExactlyTwoLines(t *testing.T) {
 	require.Len(t, strings.Split(got, "\n"), 2)
 }
 
+func TestRenderWorkspaceResumeCommand(t *testing.T) {
+	t.Parallel()
+	command := "crush --cwd '/projects/second project' --data-dir '/state/second' -s abc1234"
+	got := ansi.Strip(RenderWithCommand(&testStyles, config.ExitBannerCompact, testSession(), 160, command))
+	require.Contains(t, got, "Continue "+command)
+	require.NotContains(t, got, "Continue crush -s ")
+	require.Empty(t, RenderWithCommand(&testStyles, config.ExitBannerNone, testSession(), 160, command))
+}
+
 func TestRenderTruncatesLongTitles(t *testing.T) {
 	t.Parallel()
 

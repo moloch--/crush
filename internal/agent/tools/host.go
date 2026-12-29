@@ -4,10 +4,11 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"os"
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/charmbracelet/crush/internal/execution"
 )
 
 // Host is the editor a session runs in, when it can do some of the tools'
@@ -105,7 +106,7 @@ func readFile(ctx context.Context, path string) ([]byte, error) {
 	if ok || err != nil {
 		return []byte(content), err
 	}
-	return os.ReadFile(path)
+	return execution.FromContext(ctx).FS().ReadFile(ctx, path)
 }
 
 // readHost reads path through the session's host. It reports false when the
@@ -170,7 +171,7 @@ func openText(ctx context.Context, path, realPath string) (textSource, func() er
 	if ok {
 		return strings.NewReader(content), func() error { return nil }, nil
 	}
-	f, err := os.Open(realPath)
+	f, err := execution.FromContext(ctx).FS().Open(ctx, realPath)
 	if err != nil {
 		return nil, nil, err
 	}

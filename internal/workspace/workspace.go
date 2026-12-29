@@ -312,6 +312,8 @@ type Workspace interface {
 	// ListCustomCommands lists the user's and the project's custom commands.
 	ListCustomCommands(ctx context.Context) ([]commands.CustomCommand, error)
 	ListSkills(ctx context.Context) ([]skills.CatalogEntry, error)
+	// SkillLatestStates returns this workspace's discovery state snapshot.
+	SkillLatestStates() []*skills.SkillState
 	ReadSkill(ctx context.Context, skillID string) ([]byte, skills.SkillReadResult, error)
 
 	// MCP operations (server-side in client mode)
@@ -343,6 +345,11 @@ type Workspace interface {
 
 	// Events
 	Subscribe(program *tea.Program)
+	// SubscribeTo forwards events until Shutdown, independent of a TUI program.
+	// The sender must return promptly even when the workspace is inactive.
+	SubscribeTo(send func(tea.Msg))
+	// SetForeground controls whether this workspace may show terminals.
+	SetForeground(foreground bool)
 	Shutdown()
 }
 

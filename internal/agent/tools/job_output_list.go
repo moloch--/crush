@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/x/ansi"
@@ -38,7 +39,7 @@ func listJobs(ctx context.Context, jobs BackgroundJobs) (fantasy.ToolResponse, e
 	if err != nil {
 		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
-	shells := shell.GetBackgroundShellManager().Jobs(scope)
+	shells := jobs.executor(ctx).Jobs(scope)
 	if len(shells) == 0 {
 		return fantasy.NewTextResponse("No background jobs in this session."), nil
 	}
@@ -54,22 +55,22 @@ func listJobs(ctx context.Context, jobs BackgroundJobs) (fantasy.ToolResponse, e
 	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(strings.TrimRight(b.String(), "\n")), metadata), nil
 }
 
-func jobListEntry(bgShell *shell.BackgroundShell) JobListEntry {
+func jobListEntry(bgShell execution.Job) JobListEntry {
 	_, _, done, err := bgShell.GetOutput()
 	return JobListEntry{
-		ShellID:     bgShell.ID,
-		Command:     bgShell.Command,
-		Description: bgShell.Description,
+		ShellID:     bgShell.Info().ID,
+		Command:     bgShell.Info().Command,
+		Description: bgShell.Info().Description,
 		Running:     !done,
 		ExitCode:    shell.ExitCode(err),
 	}
 }
 
-func jobListStatus(bgShell *shell.BackgroundShell, entry JobListEntry, now time.Time) string {
+func jobListStatus(bgShell execution.Job, entry JobListEntry, now time.Time) string {
 	if entry.Running {
-		return "running for " + now.Sub(bgShell.StartedAt).Round(time.Second).String()
+		return "running for " + now.Sub(bgShell.Info().StartedAt).Round(time.Second).String()
 	}
-	took := bgShell.CompletedAt().Sub(bgShell.StartedAt).Round(time.Second)
+	took := bgShell.CompletedAt().Sub(bgShell.Info().StartedAt).Round(time.Second)
 	return fmt.Sprintf("exited %d after %s", entry.ExitCode, took)
 }
 

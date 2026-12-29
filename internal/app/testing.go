@@ -31,8 +31,9 @@ import (
 //
 // The caller owns lifetime: cancel ctx (or call [App.Shutdown]) to
 // tear down the fan-in goroutines and the events broker.
-func NewForTest(ctx context.Context) *App {
+func NewForTest(ctx context.Context, opts ...Option) *App {
 	app := &App{
+		environment:        executionEnvironment(opts),
 		Permissions:        permission.NewPermissionService("", nil, nil),
 		Questions:          question.NewService(),
 		Terminal:           terminal.NewService(),

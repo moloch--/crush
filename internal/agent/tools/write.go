@@ -10,9 +10,9 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/diff"
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/filetracker"
-	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/history"
 
 	"github.com/charmbracelet/crush/internal/lsp"
@@ -49,11 +49,26 @@ func NewWriteTool(
 	filetracker filetracker.Service,
 	workingDir string,
 ) fantasy.AgentTool {
-	root := fsext.NewRoot(workingDir)
+	return NewWriteToolWithEnvironment(execution.NewLocal(), lspManager, permissions, files, filetracker, workingDir)
+}
+
+func NewWriteToolWithEnvironment(environment execution.Environment,
+	lspManager *lsp.Manager,
+	permissions permission.Service,
+	files history.Service,
+	filetracker filetracker.Service,
+	workingDir string,
+) fantasy.AgentTool {
+	if environment == nil {
+		environment = execution.NewLocal()
+	}
+	root := environment.FS().NewRoot(context.Background(), workingDir)
 	return fantasy.NewAgentTool(
 		WriteToolName,
 		writeDescription,
 		func(ctx context.Context, params WriteParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+			ctx = execution.WithEnvironment(ctx, environment)
+			fs := execution.FromContext(ctx).FS()
 			if params.FilePath == "" {
 				return fantasy.NewTextErrorResponse("file_path is required"), nil
 			}
@@ -65,7 +80,7 @@ func NewWriteTool(
 
 			filePath := filepathext.SmartJoin(workingDir, params.FilePath)
 
-			fileInfo, err := os.Stat(filePath)
+			fileInfo, err := fs.Stat(ctx, filePath)
 			if err == nil {
 				if fileInfo.IsDir() {
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Path is a directory, not a file: %s", filePath)), nil

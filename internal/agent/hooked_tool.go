@@ -8,6 +8,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/hooks"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/tidwall/sjson"
@@ -16,8 +17,9 @@ import (
 // hookedTool wraps a fantasy.AgentTool to run PreToolUse hooks before the
 // inner tool and PostToolUse or PostToolUseFailure hooks after it.
 type hookedTool struct {
-	inner  fantasy.AgentTool
-	runner *hooks.Runner
+	inner       fantasy.AgentTool
+	runner      *hooks.Runner
+	environment execution.Environment
 }
 
 func newHookedTool(inner fantasy.AgentTool, runner *hooks.Runner) *hookedTool {
@@ -25,16 +27,23 @@ func newHookedTool(inner fantasy.AgentTool, runner *hooks.Runner) *hookedTool {
 }
 
 // wrapToolsWithHooks returns a tool slice with each entry wrapped in a
-// hookedTool. Returns the original slice unchanged when runner is nil.
+// hookedTool. Returns the original slice unchanged when neither hooks nor an
+// environment are supplied.
 // Subagent tools are wrapped too: a guard hook is a policy about the tool,
 // not about which agent calls it.
-func wrapToolsWithHooks(tools []fantasy.AgentTool, runner *hooks.Runner) []fantasy.AgentTool {
-	if runner == nil {
+func wrapToolsWithHooks(tools []fantasy.AgentTool, runner *hooks.Runner, environments ...execution.Environment) []fantasy.AgentTool {
+	var environment execution.Environment
+	if len(environments) > 0 {
+		environment = environments[0]
+	}
+	if runner == nil && environment == nil {
 		return tools
 	}
 	out := make([]fantasy.AgentTool, len(tools))
 	for i, tool := range tools {
-		out[i] = newHookedTool(tool, runner)
+		wrapped := newHookedTool(tool, runner)
+		wrapped.environment = environment
+		out[i] = wrapped
 	}
 	return out
 }
@@ -52,6 +61,9 @@ func (h *hookedTool) SetProviderOptions(opts fantasy.ProviderOptions) {
 }
 
 func (h *hookedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	if h.environment != nil {
+		ctx = execution.WithEnvironment(ctx, h.environment)
+	}
 	ev := hooks.Event{
 		Name:      hooks.EventPreToolUse,
 		SessionID: tools.GetSessionFromContext(ctx),

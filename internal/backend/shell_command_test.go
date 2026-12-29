@@ -21,7 +21,7 @@ import (
 
 // insertShellWorkspace installs a synthetic workspace backed by a real
 // database, with the given coordinator (or none).
-func insertShellWorkspace(t *testing.T, b *Backend, coord agent.Coordinator) *Workspace {
+func insertShellWorkspace(t *testing.T, b *Backend, coord agent.Coordinator, opts ...app.Option) *Workspace {
 	t.Helper()
 
 	conn, err := db.Connect(t.Context(), t.TempDir())
@@ -36,7 +36,7 @@ func insertShellWorkspace(t *testing.T, b *Backend, coord agent.Coordinator) *Wo
 		clients:      make(map[string]*clientState),
 		shutdownFn:   func() {},
 	}
-	ws.App = app.NewForTest(t.Context())
+	ws.App = app.NewForTest(t.Context(), opts...)
 	t.Cleanup(ws.ShutdownForTest)
 	ws.Sessions = session.NewService(q, conn)
 	ws.Messages = message.NewService(q)

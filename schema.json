@@ -288,6 +288,16 @@
           "type": "object",
           "description": "Agent tools backed by shell commands"
         },
+        "environments": {
+          "additionalProperties": {
+            "$ref": "#/$defs/EnvironmentProfile"
+          },
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "type": "object",
+          "description": "Named local project directories"
+        },
         "env": {
           "additionalProperties": {
             "type": "string"
@@ -426,6 +436,20 @@
       "required": [
         "value",
         "display"
+      ]
+    },
+    "EnvironmentProfile": {
+      "properties": {
+        "working_dir": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Local project directory. Relative paths resolve against the declaring config file's directory; a leading ~ expands to the user's home directory."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "working_dir"
       ]
     },
     "ExperimentalOptions": {

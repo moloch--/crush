@@ -388,9 +388,10 @@ func TestSearchWithRipgrepBinary(t *testing.T) {
 func TestRgSearchCmdKeepsInputsOutOfOptions(t *testing.T) {
 	t.Parallel()
 
-	cmd := rgSearchCmd(t.Context(), "rg", "--pre=x", "-L", "*.go", 10, []string{"-L/.gitignore"})
-	require.Contains(t, cmd.Args, "-L/.gitignore")
-	require.Equal(t, []string{"-e", "--pre=x", "--", "-L"}, cmd.Args[len(cmd.Args)-4:])
+	runner := &recordingRgRunner{cmd: &recordingRgCommand{}}
+	_ = rgSearchCmd(rgProcessContext(t.Context(), runner), "rg", "--pre=x", "-L", "*.go", 10, []string{"-L/.gitignore"})
+	require.Contains(t, runner.args, "-L/.gitignore")
+	require.Equal(t, []string{"-e", "--pre=x", "--", "-L"}, runner.args[len(runner.args)-4:])
 }
 
 func TestSearchWithRipgrepBinaryPatternIsNotAnOption(t *testing.T) {

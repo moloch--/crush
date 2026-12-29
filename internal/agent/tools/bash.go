@@ -278,8 +278,8 @@ func blockFuncs(blocked []string) []shell.BlockFunc {
 
 // NewBashTool returns the bash tool. Every shell it starts is tagged with
 // the scope jobs gives it, so the job tools can find it and the owner can
-// stop it with [shell.BackgroundShellManager.KillOwned]. env returns the
-// environment commands start with, and hostEnv what the config adds to the
+// stop it through the execution environment. env returns the environment
+// commands start with, and hostEnv what the config adds to the
 // environment of commands an editor runs. terminal says whether the agent also
 // has the terminal tool, which bash then sends interactive commands to.
 func NewBashTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress], env, hostEnv func() []string, terminal bool) fantasy.AgentTool {
@@ -443,7 +443,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 	// If explicitly requested as background, start immediately with detached context
 	if params.RunInBackground {
 		startTime := time.Now()
-		bgManager := shell.GetBackgroundShellManager()
+		bgManager := jobs.executor(ctx)
 		// Detach from the call's cancellation but keep its values, such as the shell env.
 		bgShell, err := bgManager.Start(context.WithoutCancel(ctx), scope, shellOpts, params.Command, params.Description, maxBackgroundJobs)
 		if err != nil {
@@ -466,7 +466,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 
 		if done {
 			// Command failed or completed very quickly
-			bgManager.Remove(bgShell.ID)
+			bgManager.Remove(bgShell.Info().ID)
 
 			stdout = formatOutput(ctx, stdout, stderr, execErr, spillDir)
 
@@ -475,9 +475,9 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 				EndTime:          time.Now().UnixMilli(),
 				Description:      params.Description,
 				Background:       params.RunInBackground,
-				WorkingDirectory: bgShell.WorkingDir,
+				WorkingDirectory: bgShell.Info().WorkingDir,
 			}
-			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(bashOutput(stdout, bgShell.WorkingDir)), metadata), nil
+			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(bashOutput(stdout, bgShell.Info().WorkingDir)), metadata), nil
 		}
 
 		// Still running after fast-failure check - return as background job
@@ -486,11 +486,11 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 			StartTime:        startTime.UnixMilli(),
 			EndTime:          time.Now().UnixMilli(),
 			Description:      params.Description,
-			WorkingDirectory: bgShell.WorkingDir,
+			WorkingDirectory: bgShell.Info().WorkingDir,
 			Background:       true,
-			ShellID:          bgShell.ID,
+			ShellID:          bgShell.Info().ID,
 		}
-		response := fmt.Sprintf("Background shell started with ID: %s\n\n%s", bgShell.ID, jobs.nextSteps())
+		response := fmt.Sprintf("Background shell started with ID: %s\n\n%s", bgShell.Info().ID, jobs.nextSteps())
 		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
 	}
 
@@ -498,7 +498,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 	startTime := time.Now()
 
 	// Start with detached context so it can survive if moved to background
-	bgManager := shell.GetBackgroundShellManager()
+	bgManager := jobs.executor(ctx)
 	bgShell, err := bgManager.Start(context.WithoutCancel(ctx), scope, shellOpts, params.Command, params.Description, maxBackgroundJobs)
 	if err != nil {
 		return fantasy.NewTextErrorResponse("Failed to start shell: " + err.Error()), nil
@@ -524,7 +524,7 @@ wait:
 		case <-ctx.Done():
 			// Incoming context was cancelled before we moved to background
 			// Kill the shell and return error
-			bgManager.Kill(ctx, bgShell.ID)
+			bgManager.Kill(ctx, bgShell.Info().ID)
 			return fantasy.ToolResponse{}, ctx.Err()
 		}
 	}
@@ -534,7 +534,7 @@ wait:
 		// Command completed within threshold - return synchronously
 		// Remove from background manager since we're returning directly
 		// Don't call Kill() as it cancels the context and corrupts the exit code
-		bgManager.Remove(bgShell.ID)
+		bgManager.Remove(bgShell.Info().ID)
 
 		stdout = formatOutput(ctx, stdout, stderr, execErr, spillDir)
 
@@ -543,9 +543,9 @@ wait:
 			EndTime:          time.Now().UnixMilli(),
 			Description:      params.Description,
 			Background:       params.RunInBackground,
-			WorkingDirectory: bgShell.WorkingDir,
+			WorkingDirectory: bgShell.Info().WorkingDir,
 		}
-		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(bashOutput(stdout, bgShell.WorkingDir)), metadata), nil
+		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(bashOutput(stdout, bgShell.Info().WorkingDir)), metadata), nil
 	}
 
 	// Still running - keep as background job
@@ -555,11 +555,11 @@ wait:
 		StartTime:        startTime.UnixMilli(),
 		EndTime:          time.Now().UnixMilli(),
 		Description:      params.Description,
-		WorkingDirectory: bgShell.WorkingDir,
+		WorkingDirectory: bgShell.Info().WorkingDir,
 		Background:       true,
-		ShellID:          bgShell.ID,
+		ShellID:          bgShell.Info().ID,
 	}
-	response := fmt.Sprintf("Command is taking longer than expected and has been moved to background.\n\nBackground shell ID: %s\n\n%s", bgShell.ID, jobs.nextSteps())
+	response := fmt.Sprintf("Command is taking longer than expected and has been moved to background.\n\nBackground shell ID: %s\n\n%s", bgShell.Info().ID, jobs.nextSteps())
 	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
 }
 

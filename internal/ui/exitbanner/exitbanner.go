@@ -23,6 +23,12 @@ const FallbackWidth = 80
 // there is nothing to print. A nil or untitled session means the resume hint is
 // omitted, which for the compact banner leaves nothing at all.
 func Render(t *styles.Styles, banner config.ExitBanner, sess *session.Session, width int) string {
+	return RenderWithCommand(t, banner, sess, width, "")
+}
+
+// RenderWithCommand uses a workspace-specific resume command when supplied.
+// The caller quotes its arguments for display in the invoking shell.
+func RenderWithCommand(t *styles.Styles, banner config.ExitBanner, sess *session.Session, width int, command string) string {
 	if width <= 0 {
 		width = FallbackWidth
 	}
@@ -36,7 +42,7 @@ func Render(t *styles.Styles, banner config.ExitBanner, sess *session.Session, w
 		if !hasSession {
 			return ""
 		}
-		return sessionResumeLines(t, sess, width)
+		return sessionResumeLines(t, sess, width, command)
 
 	default:
 		// Unrecognized values render the full banner rather than nothing.
@@ -45,7 +51,7 @@ func Render(t *styles.Styles, banner config.ExitBanner, sess *session.Session, w
 
 		sections := []string{logoSection(t, contentWidth)}
 		if hasSession {
-			sections = append(sections, sessionResumeLines(t, sess, contentWidth))
+			sections = append(sections, sessionResumeLines(t, sess, contentWidth, command))
 		}
 		return style.Render(strings.Join(sections, "\n\n"))
 	}
@@ -69,7 +75,7 @@ func logoSection(t *styles.Styles, contentWidth int) string {
 
 // sessionResumeLines returns the "Session  <title>\nContinue crush -s <hash>"
 // pair used by the exit banner.
-func sessionResumeLines(t *styles.Styles, sess *session.Session, contentWidth int) string {
+func sessionResumeLines(t *styles.Styles, sess *session.Session, contentWidth int, command string) string {
 	title := stringext.Printable(strings.ReplaceAll(sess.Title, "\n", " "))
 
 	labelWidth := lipgloss.Width("Session  ")
@@ -79,8 +85,11 @@ func sessionResumeLines(t *styles.Styles, sess *session.Session, contentWidth in
 	}
 
 	hash := session.HashID(sess.ID)[:7]
+	if command == "" {
+		command = "crush -s " + hash
+	}
 	sessionLine := t.ExitBanner.Label.Render("Session  ") + t.ExitBanner.Text.Render(title)
-	continueLine := t.ExitBanner.Label.Render("Continue ") + t.ExitBanner.Text.Render("crush -s "+hash)
+	continueLine := t.ExitBanner.Label.Render("Continue ") + t.ExitBanner.Text.Render(stringext.Printable(command))
 	return sessionLine + "\n" + continueLine
 }
 

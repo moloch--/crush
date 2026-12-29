@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -22,6 +21,7 @@ import (
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -123,11 +123,21 @@ func escapeRegexPattern(pattern string) string {
 }
 
 func NewGrepTool(permissions permission.Service, workingDir string, config config.ToolGrep) fantasy.AgentTool {
-	root := fsext.NewRoot(workingDir)
+	return NewGrepToolWithEnvironment(execution.NewLocal(), permissions, workingDir, config)
+}
+
+// NewGrepToolWithEnvironment creates a grep tool rooted in environment.
+func NewGrepToolWithEnvironment(environment execution.Environment, permissions permission.Service, workingDir string, config config.ToolGrep) fantasy.AgentTool {
+	if environment == nil {
+		environment = execution.NewLocal()
+	}
+	root := environment.FS().NewRoot(context.Background(), workingDir)
 	return fantasy.NewAgentTool(
 		GrepToolName,
 		grepDescription(),
 		func(ctx context.Context, params GrepParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+			ctx = execution.WithEnvironment(ctx, environment)
+			fs := execution.FromContext(ctx).FS()
 			if params.Pattern == "" {
 				return fantasy.NewTextErrorResponse("pattern is required"), nil
 			}
@@ -140,7 +150,7 @@ func NewGrepTool(permissions permission.Service, workingDir string, config confi
 			searchPath := filepathext.SmartJoin(workingDir, cmp.Or(params.Path, workingDir))
 
 			// Symlinks are resolved, so a link inside the working directory that points outside still asks.
-			realPath, inside := root.Resolve(searchPath)
+			realPath, inside := fs.Resolve(ctx, root, searchPath)
 			if !inside {
 				granted, err := askOutside(ctx, permissions, permission.CreatePermissionRequest{
 					Path:        realPath,
@@ -311,7 +321,7 @@ func searchFiles(ctx context.Context, timeout time.Duration, pattern, rootPath, 
 // ordered by file modification time (newest first), and whether more
 // matches were found than were returned.
 func searchWithRipgrep(ctx context.Context, pattern, path, include string, limit int) ([]grepMatch, bool, error) {
-	return searchWithRipgrepBinary(ctx, getRg(), pattern, path, include, limit)
+	return searchWithRipgrepBinary(ctx, getRgForContext(ctx), pattern, path, include, limit)
 }
 
 // searchWithRipgrepBinary is searchWithRipgrep with the rg binary given
@@ -320,7 +330,7 @@ func searchWithRipgrepBinary(ctx context.Context, rg, pattern, path, include str
 	if rg == "" {
 		return nil, false, fmt.Errorf("ripgrep not found in $PATH")
 	}
-	cmd := rgSearchCmd(ctx, rg, pattern, path, include, limit, rgIgnoreFiles(path))
+	cmd := rgSearchCmd(ctx, rg, pattern, path, include, limit, rgIgnoreFiles(ctx, path))
 
 	// Stream ripgrep's output instead of buffering it: a broad pattern
 	// over a large tree can produce hundreds of MB of JSON, of which we
@@ -333,20 +343,22 @@ func searchWithRipgrepBinary(ctx context.Context, rg, pattern, path, include str
 		return nil, false, err
 	}
 
-	collector := newRipgrepCollector(limit, os.Stat)
+	collector := newRipgrepCollector(limit, func(path string) (os.FileInfo, error) {
+		return execution.FromContext(ctx).FS().Stat(ctx, path)
+	})
 	readErr := collector.readFrom(stdout)
 
 	// Close our end so ripgrep cannot block on a full pipe if reading
 	// stopped early, then reap it.
 	_ = stdout.Close()
 	if err := cmd.Wait(); err != nil {
-		exitErr, ok := err.(*exec.ExitError)
-		if ok && exitErr.ExitCode() == 1 {
+		code, ok := processExitCode(err)
+		if ok && code == 1 {
 			return []grepMatch{}, false, nil
 		}
 		// Status 2 also covers a file it could not read beside ones it could.
 		matches, truncated := collector.results()
-		if ok && exitErr.ExitCode() == 2 && readErr == nil && len(matches) > 0 {
+		if ok && code == 2 && readErr == nil && len(matches) > 0 {
 			return matches, truncated, nil
 		}
 		return nil, false, err
@@ -394,10 +406,10 @@ func searchFilesWithRegex(ctx context.Context, pattern, rootPath, include string
 	}
 
 	// Create walker with gitignore and crushignore support
-	walker := fsext.NewFastGlobWalker(rootPath)
+	walker := execution.FromContext(ctx).FS().NewGlobWalker(ctx, rootPath)
 	scanner := newGrepScanner()
 
-	err = filepath.Walk(rootPath, func(path string, info os.FileInfo, err error) error {
+	err = execution.FromContext(ctx).FS().Walk(ctx, rootPath, func(path string, info os.FileInfo, err error) error {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
@@ -434,7 +446,7 @@ func searchFilesWithRegex(ctx context.Context, pattern, rootPath, include string
 			return nil
 		}
 
-		lineMatches, err := scanner.fileMatches(path, regex)
+		lineMatches, err := scanner.fileMatchesContext(ctx, path, regex)
 		if err != nil {
 			return nil // Skip files we can't read
 		}
@@ -486,10 +498,14 @@ func newGrepScanner() *grepScanner {
 // on the line for the column) instead of stopping at the first match in
 // the file.
 func (s *grepScanner) fileMatches(filePath string, pattern *regexp.Regexp) ([]lineMatch, error) {
+	return s.fileMatchesContext(context.Background(), filePath, pattern)
+}
+
+func (s *grepScanner) fileMatchesContext(ctx context.Context, filePath string, pattern *regexp.Regexp) ([]lineMatch, error) {
 	if pattern == nil {
 		return nil, nil
 	}
-	file, err := os.Open(filePath)
+	file, err := execution.FromContext(ctx).FS().Open(ctx, filePath)
 	if err != nil {
 		return nil, err
 	}

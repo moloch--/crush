@@ -153,9 +153,9 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 	var err error
 
 	if onProgress != nil {
-		result, err = shell.RunAndCaptureStream(ctx, opts, func(chunk string) { onProgress(chunk, false) })
+		result, err = w.app.ExecutionEnvironment().RunAndCaptureStream(ctx, opts, func(chunk string) { onProgress(chunk, false) })
 	} else {
-		result, err = shell.RunAndPersist(ctx, opts, persist)
+		result, err = w.app.ExecutionEnvironment().RunAndPersist(ctx, opts, persist)
 	}
 
 	if err != nil && onProgress == nil {
@@ -192,6 +192,23 @@ func (w *AppWorkspace) AgentIsBusy() bool {
 		return false
 	}
 	return w.app.Agent().IsBusy()
+}
+
+// CheckEnvironmentSwitch rejects leaving active work or unanswered prompts.
+// Background jobs may continue while another environment is foregrounded.
+func (w *AppWorkspace) CheckEnvironmentSwitch(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if w.AgentIsBusy() {
+		return errors.New("wait for the agent to finish before switching environments")
+	}
+	if (w.app.Permissions != nil && len(w.app.Permissions.ActiveRequests()) > 0) ||
+		(w.app.Questions != nil && len(w.app.Questions.Pending()) > 0) ||
+		len(w.app.SSHPrompts.Pending()) > 0 || len(w.app.PinentryPrompts.Pending()) > 0 {
+		return errors.New("answer the pending prompt before switching environments")
+	}
+	return nil
 }
 
 func (w *AppWorkspace) AgentIsSessionBusy(sessionID string) bool {
@@ -559,6 +576,13 @@ func (w *AppWorkspace) ListSkills(_ context.Context) ([]skills.CatalogEntry, err
 	return skills.Catalog(mgr.ActiveSkills(), mgr.ResolvedPaths(), mgr.WorkingDir()), nil
 }
 
+func (w *AppWorkspace) SkillLatestStates() []*skills.SkillState {
+	if w.app.Skills == nil {
+		return nil
+	}
+	return w.app.Skills.States()
+}
+
 func (w *AppWorkspace) ReadSkill(_ context.Context, skillID string) ([]byte, skills.SkillReadResult, error) {
 	mgr := w.app.Skills
 	return skills.ReadContent(mgr.ActiveSkills(), mgr.ResolvedPaths(), mgr.WorkingDir(), skillID)
@@ -725,6 +749,14 @@ func (w *AppWorkspace) MCPAuthURL(name string) string {
 
 func (w *AppWorkspace) Subscribe(program *tea.Program) {
 	w.app.Subscribe(program)
+}
+
+func (w *AppWorkspace) SubscribeTo(send func(tea.Msg)) {
+	w.app.SubscribeTo(send)
+}
+
+func (w *AppWorkspace) SetForeground(foreground bool) {
+	w.app.SetForeground(foreground)
 }
 
 func (w *AppWorkspace) Shutdown() {

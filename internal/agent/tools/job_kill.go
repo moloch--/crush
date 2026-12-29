@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"charm.land/fantasy"
-	"github.com/charmbracelet/crush/internal/shell"
 )
 
 const (
@@ -35,7 +34,7 @@ func NewJobKillTool(jobs BackgroundJobs) fantasy.AgentTool {
 				return fantasy.NewTextErrorResponse("missing shell_id"), nil
 			}
 
-			bgManager := shell.GetBackgroundShellManager()
+			bgManager := jobs.executor(ctx)
 
 			scope, err := jobs.Scope(ctx)
 			if err != nil {
@@ -48,8 +47,8 @@ func NewJobKillTool(jobs BackgroundJobs) fantasy.AgentTool {
 
 			metadata := JobKillResponseMetadata{
 				ShellID:     params.ShellID,
-				Command:     bgShell.Command,
-				Description: bgShell.Description,
+				Command:     bgShell.Info().Command,
+				Description: bgShell.Info().Description,
 			}
 
 			if err := bgManager.Kill(ctx, params.ShellID); err != nil {

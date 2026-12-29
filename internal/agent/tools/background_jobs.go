@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/shell"
 )
@@ -21,10 +22,25 @@ type BackgroundJobs struct {
 	sessions session.Getter
 	roots    *session.Roots
 	report   JobReporter
+	jobs     execution.Jobs
 }
 
 // JobReporter tells sessionID that one of its background jobs finished.
-type JobReporter func(sessionID string, job *shell.BackgroundShell)
+type JobReporter func(sessionID string, job execution.Job)
+
+// WithJobs uses jobs for every command in this scope. Without an explicit
+// manager, tools use the execution environment carried by their context.
+func (b BackgroundJobs) WithJobs(jobs execution.Jobs) BackgroundJobs {
+	b.jobs = jobs
+	return b
+}
+
+func (b BackgroundJobs) executor(ctx context.Context) execution.Jobs {
+	if b.jobs != nil {
+		return b.jobs
+	}
+	return execution.FromContext(ctx).Jobs()
+}
 
 // WithReports returns b with finished jobs reported through report. Only
 // an interactive top-level agent should have them: a subagent's session is
@@ -49,7 +65,7 @@ func (b BackgroundJobs) nextSteps() string {
 
 // watch arranges for job to be reported to the session in scope once it
 // finishes.
-func (b BackgroundJobs) watch(scope shell.JobScope, job *shell.BackgroundShell) {
+func (b BackgroundJobs) watch(scope shell.JobScope, job execution.Job) {
 	if !b.Reports() || scope.Session == "" {
 		return
 	}

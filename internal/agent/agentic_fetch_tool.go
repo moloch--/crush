@@ -233,7 +233,7 @@ func (c *coordinator) fetchSubagentTools(tmpDir string, client *http.Client, all
 	return wrapToolsWithHooks(append([]fantasy.AgentTool{
 		tools.NewWebFetchTool(tmpDir, client, pageReaders(allowed)),
 		tools.NewWebSearchTool(client),
-	}, onlyAllowedTools(append(c.readTools(tmpDir, false, small), tools.NewSourcegraphTool(client)), allowed)...), c.hookRunner)
+	}, onlyAllowedTools(append(c.readTools(tmpDir, false, small), tools.NewSourcegraphTool(client)), allowed)...), c.hookRunner, c.executionEnvironment())
 }
 
 // pageReaders returns the allowed tools that can read a large page saved to

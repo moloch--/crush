@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -22,7 +23,7 @@ type JobResult struct {
 }
 
 // ReadJobResult reads job's output as job_output and job reports show it.
-func ReadJobResult(ctx context.Context, job *shell.BackgroundShell, spillDir string) JobResult {
+func ReadJobResult(ctx context.Context, job execution.Job, spillDir string) JobResult {
 	stdout, stderr, done, err := job.GetOutput()
 
 	var parts []string
@@ -49,10 +50,10 @@ func ReadJobResult(ctx context.Context, job *shell.BackgroundShell, spillDir str
 
 // JobLabel names a job by its description, or else its command, on one
 // short line.
-func JobLabel(job *shell.BackgroundShell) string {
-	label := job.Description
+func JobLabel(job execution.Job) string {
+	label := job.Info().Description
 	if label == "" {
-		label = job.Command
+		label = job.Info().Command
 	}
 	return ansi.Truncate(strings.Join(strings.Fields(label), " "), jobLabelWidth, "…")
 }

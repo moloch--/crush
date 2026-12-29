@@ -10,6 +10,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/diff"
+	"github.com/charmbracelet/crush/internal/execution"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/redact"
 )
@@ -62,7 +63,7 @@ func applyEditsToContent(content string, edits []MultiEditOperation, startIndex 
 // createFile writes a new file from the first edit's new_string with the
 // rest of the batch applied.
 func createFile(edit editContext, filePath string, edits []MultiEditOperation, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	if info, err := os.Stat(filePath); err == nil {
+	if info, err := execution.FromContext(edit.ctx).FS().Stat(edit.ctx, filePath); err == nil {
 		if info.IsDir() {
 			return fantasy.NewTextErrorResponse(fmt.Sprintf("path is a directory, not a file: %s", filePath)), nil
 		}
